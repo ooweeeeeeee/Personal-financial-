@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp frosted-white rounded ledger prism with luminous aura spark -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24 C56.5,38 64,46 78,48.5 C64,51 56.5,59 54,73 C51.5,59 44,51 30,48.5 C44,46 51.5,38 54,24 Z" />
+    <path
+        android:fillColor="#E0F2FE"
+        android:pathData="M34,76 h40 a3,3 0 0,1 0,6 h-40 a3,3 0 0,1 0,-6 Z" />
+    <path
+        android:fillColor="#BFDBFE"
+        android:pathData="M42,85 h24 a2.5,2.5 0 0,1 0,5 h-24 a2.5,2.5 0 0,1 0,-5 Z" />
+</vector>

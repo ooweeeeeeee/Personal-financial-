@@ -1,0 +1,6 @@
+{
+  "name": "Personal Finance",
+  "description": "Personal household finance tracker for paychecks, monthly bills, debt balances, and live cash-flow calculations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

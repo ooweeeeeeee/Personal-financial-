@@ -1,0 +1,354 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidAmount(val) {
+      return val is number && val >= 0 && val <= 100000000;
+    }
+
+    function isValidSignedAmount(val) {
+      return val is number && val >= -100000000 && val <= 100000000;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    // --- Entity Validation Helpers (Anti-Update-Gap) ---
+    function isValidFinanceProfile(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'bankBalance', 'expectedInflow', 'monthlyExtra',
+               'calcExtra', 'seeded', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'bankBalance', 'expectedInflow', 'monthlyExtra',
+               'monthlyExtraDescription', 'calcExtra',
+               'dailyPayAdvanceTotal', 'dailyPayFeesTotal', 'dailyPayTransferCount', 'dailyPayDefaultFee',
+               'seeded', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             isValidSignedAmount(data.bankBalance) &&
+             isValidSignedAmount(data.expectedInflow) &&
+             isValidAmount(data.monthlyExtra) &&
+             (!('monthlyExtraDescription' in data) || (data.monthlyExtraDescription is string && data.monthlyExtraDescription.size() <= 120)) &&
+             isValidSignedAmount(data.calcExtra) &&
+             (!('dailyPayAdvanceTotal' in data) || isValidAmount(data.dailyPayAdvanceTotal)) &&
+             (!('dailyPayFeesTotal' in data) || isValidAmount(data.dailyPayFeesTotal)) &&
+             (!('dailyPayTransferCount' in data) || (data.dailyPayTransferCount is int && data.dailyPayTransferCount >= 0 && data.dailyPayTransferCount <= 1000)) &&
+             (!('dailyPayDefaultFee' in data) || (data.dailyPayDefaultFee is number && data.dailyPayDefaultFee >= 0 && data.dailyPayDefaultFee <= 10000)) &&
+             data.seeded is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPayStream(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'personName', 'payAmount', 'frequency',
+               'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'personName', 'payAmount', 'frequency',
+               'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.personName is string && data.personName.size() >= 1 && data.personName.size() <= 60 &&
+             isValidAmount(data.payAmount) &&
+             data.frequency is string &&
+             data.frequency in ['WEEKLY', 'BI_WEEKLY', 'SEMI_MONTHLY', 'MONTHLY'] &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidExtraIncome(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'title', 'amount', 'sourceNote',
+               'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'title', 'amount', 'sourceNote',
+               'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             isValidAmount(data.amount) &&
+             data.sourceNote is string && data.sourceNote.size() <= 120 &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMonthlyBill(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'name', 'amount', 'dueDay', 'paid',
+               'debtBalance', 'debtType', 'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'name', 'amount', 'dueDay', 'paid',
+               'debtBalance', 'debtType', 'apr', 'autoUpdateDebt',
+               'lastAutoUpdatedCycle', 'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             isValidAmount(data.amount) &&
+             data.dueDay is int && data.dueDay >= 0 && data.dueDay <= 31 &&
+             data.paid is bool &&
+             isValidAmount(data.debtBalance) &&
+             data.debtType is string &&
+             data.debtType in ['NONE', 'SOFT', 'HARD'] &&
+             (!('apr' in data) || (data.apr is number && data.apr >= 0 && data.apr <= 100)) &&
+             (!('autoUpdateDebt' in data) || data.autoUpdateDebt is bool) &&
+             (!('lastAutoUpdatedCycle' in data) || (data.lastAutoUpdatedCycle is string && data.lastAutoUpdatedCycle.size() <= 16)) &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSavingsGoal(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'name', 'category', 'note',
+               'currentAmount', 'targetAmount', 'monthlyContribution',
+               'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'name', 'category', 'note',
+               'currentAmount', 'targetAmount', 'monthlyContribution',
+               'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.category is string &&
+             data.category in ['VEHICLE', 'HOBBY', 'TRIP', 'LIFE_WANT', 'EMERGENCY', 'HOME', 'OTHER'] &&
+             data.note is string && data.note.size() <= 120 &&
+             isValidAmount(data.currentAmount) &&
+             isValidAmount(data.targetAmount) &&
+             isValidAmount(data.monthlyContribution) &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMonthlySnapshot(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'monthLabel', 'cycleKey',
+               'bankBalance', 'expectedInflow', 'calcExtra', 'dailyPayDeduction', 'leftForMonth',
+               'combinedIncome', 'extraIncomeTotal', 'totalBills', 'billsPaidTotal', 'billsToGoTotal',
+               'paidBillCount', 'totalBillCount', 'monthlyNetDiff', 'totalDebt', 'totalSavings',
+               'note', 'billsSummary', 'extraIncomeSummary',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'monthLabel', 'cycleKey',
+               'bankBalance', 'expectedInflow', 'calcExtra', 'dailyPayDeduction', 'leftForMonth',
+               'combinedIncome', 'extraIncomeTotal', 'totalBills', 'billsPaidTotal', 'billsToGoTotal',
+               'paidBillCount', 'totalBillCount', 'monthlyNetDiff', 'totalDebt', 'totalSavings',
+               'note', 'billsSummary', 'extraIncomeSummary',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.monthLabel is string && data.monthLabel.size() >= 1 && data.monthLabel.size() <= 40 &&
+             data.cycleKey is string && data.cycleKey.size() >= 1 && data.cycleKey.size() <= 16 &&
+             isValidSignedAmount(data.bankBalance) &&
+             isValidSignedAmount(data.expectedInflow) &&
+             isValidSignedAmount(data.calcExtra) &&
+             isValidAmount(data.dailyPayDeduction) &&
+             isValidSignedAmount(data.leftForMonth) &&
+             isValidAmount(data.combinedIncome) &&
+             isValidAmount(data.extraIncomeTotal) &&
+             isValidAmount(data.totalBills) &&
+             isValidAmount(data.billsPaidTotal) &&
+             isValidAmount(data.billsToGoTotal) &&
+             data.paidBillCount is int && data.paidBillCount >= 0 && data.paidBillCount <= 10000 &&
+             data.totalBillCount is int && data.totalBillCount >= 0 && data.totalBillCount <= 10000 &&
+             isValidSignedAmount(data.monthlyNetDiff) &&
+             isValidAmount(data.totalDebt) &&
+             isValidAmount(data.totalSavings) &&
+             data.note is string && data.note.size() <= 200 &&
+             data.billsSummary is string && data.billsSummary.size() <= 1500 &&
+             data.extraIncomeSummary is string && data.extraIncomeSummary.size() <= 600 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- User-Scoped Financial Collections ---
+    match /users/{userId} {
+      // Finance Profile (docId: main)
+      match /finance_profile/{profileId} {
+        allow get: if isOwner(userId) && isValidId(profileId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(profileId) &&
+                         isValidFinanceProfile(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(profileId) &&
+                         isValidFinanceProfile(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'bankBalance', 'expectedInflow', 'monthlyExtra',
+                           'monthlyExtraDescription', 'calcExtra',
+                           'dailyPayAdvanceTotal', 'dailyPayFeesTotal', 'dailyPayTransferCount', 'dailyPayDefaultFee',
+                           'seeded', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(profileId);
+      }
+
+      // Pay Streams
+      match /pay_streams/{streamId} {
+        allow get: if isOwner(userId) && isValidId(streamId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(streamId) &&
+                         isValidPayStream(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(streamId) &&
+                         isValidPayStream(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'personName', 'payAmount', 'frequency', 'sortOrder', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(streamId);
+      }
+
+      // Itemized Monthly Extra Income
+      match /extra_incomes/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidExtraIncome(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidExtraIncome(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'amount', 'sourceNote', 'sortOrder', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      // Monthly Bills & Linked Debt
+      match /bills/{billId} {
+        allow get: if isOwner(userId) && isValidId(billId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(billId) &&
+                         isValidMonthlyBill(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(billId) &&
+                         isValidMonthlyBill(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Toggle paid status (with optional auto-debt balance adjustment)
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'paid', 'debtBalance', 'debtType', 'lastAutoUpdatedCycle', 'updatedAt'
+                           ]) ||
+                           // Action: Quick debt check-in, APR/auto-update settings, or payment log
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'amount', 'debtBalance', 'debtType', 'apr',
+                             'autoUpdateDebt', 'lastAutoUpdatedCycle', 'updatedAt'
+                           ]) ||
+                           // Action: Full bill edit
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'amount', 'dueDay', 'paid',
+                             'debtBalance', 'debtType', 'apr', 'autoUpdateDebt',
+                             'lastAutoUpdatedCycle', 'sortOrder', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(billId);
+      }
+
+      // Savings Goals & Sinking Funds
+      match /savings_goals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(goalId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(goalId) &&
+                         isValidSavingsGoal(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(goalId) &&
+                         isValidSavingsGoal(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Quick deposit / withdraw balance update
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'currentAmount', 'updatedAt'
+                           ]) ||
+                           // Action: Full goal edit
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'category', 'note', 'currentAmount',
+                             'targetAmount', 'monthlyContribution', 'sortOrder', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(goalId);
+      }
+
+      // Monthly Snapshots Archive Log
+      match /monthly_snapshots/{snapshotId} {
+        allow get: if isOwner(userId) && isValidId(snapshotId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(snapshotId) &&
+                         isValidMonthlySnapshot(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(snapshotId) &&
+                         isValidMonthlySnapshot(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'monthLabel', 'note', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(snapshotId);
+      }
+    }
+  }
+}

@@ -1,0 +1,1218 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import kotlin.math.roundToLong
+
+class FinanceRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(expectedUserId: String? = null): String {
+        val uid = auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+        if (expectedUserId != null && uid != expectedUserId) {
+            throw IllegalStateException("Signed-in user changed; refusing cross-user operation.")
+        }
+        return uid
+    }
+
+    private fun profileDoc(uid: String) =
+        db.collection("users").document(uid).collection("finance_profile").document("main")
+
+    private fun payStreamsCol(uid: String) =
+        db.collection("users").document(uid).collection("pay_streams")
+
+    private fun extraIncomesCol(uid: String) =
+        db.collection("users").document(uid).collection("extra_incomes")
+
+    private fun billsCol(uid: String) =
+        db.collection("users").document(uid).collection("bills")
+
+    private fun savingsGoalsCol(uid: String) =
+        db.collection("users").document(uid).collection("savings_goals")
+
+    private fun monthlySnapshotsCol(uid: String) =
+        db.collection("users").document(uid).collection("monthly_snapshots")
+
+    // --- Real-time Observers ---
+
+    fun observeProfile(userId: String): Flow<FinanceProfile?> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/finance_profile/main"
+        emitAll(
+            profileDoc(uid)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(
+                            FinanceProfile::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.GET, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observePayStreams(userId: String): Flow<List<PayStream>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/pay_streams"
+        emitAll(
+            payStreamsCol(uid)
+                .orderBy("sortOrder", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        PayStream::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeBills(userId: String): Flow<List<MonthlyBill>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/bills"
+        emitAll(
+            billsCol(uid)
+                .orderBy("sortOrder", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        MonthlyBill::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeExtraIncomes(userId: String): Flow<List<ExtraIncomeItem>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/extra_incomes"
+        emitAll(
+            extraIncomesCol(uid)
+                .orderBy("sortOrder", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        ExtraIncomeItem::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeSavingsGoals(userId: String): Flow<List<SavingsGoal>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/savings_goals"
+        emitAll(
+            savingsGoalsCol(uid)
+                .orderBy("sortOrder", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        SavingsGoal::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeMonthlySnapshots(userId: String): Flow<List<MonthlySnapshot>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/monthly_snapshots"
+        emitAll(
+            monthlySnapshotsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        MonthlySnapshot::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    private fun logStreamErrorIfActive(
+        error: Throwable,
+        operationType: OperationType,
+        path: String,
+        uid: String
+    ) {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+            handleFirestoreError(exceptionToLog, operationType, path)
+        }
+    }
+
+    // --- Initial Seeding & Reset ---
+
+    suspend fun seedBaselineIfEmpty(userId: String): Result<Unit> {
+        val path = "users/$userId/finance_profile/main"
+        return try {
+            val uid = requireUserId(userId)
+            val existingProfile = profileDoc(uid).get().await()
+            if (existingProfile.exists()) {
+                return Result.success(Unit)
+            }
+            writeBaselineBatch(uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetToSpreadsheetBaseline(userId: String): Result<Unit> {
+        val path = "users/$userId/finance_profile/main"
+        return try {
+            val uid = requireUserId(userId)
+            // Delete existing bills and pay streams first so no stale records remain
+            val existingBills = billsCol(uid).get().await()
+            val existingStreams = payStreamsCol(uid).get().await()
+            val existingExtras = extraIncomesCol(uid).get().await()
+            val deleteBatch = db.batch()
+            existingBills.documents.forEach { deleteBatch.delete(it.reference) }
+            existingStreams.documents.forEach { deleteBatch.delete(it.reference) }
+            existingExtras.documents.forEach { deleteBatch.delete(it.reference) }
+            val existingProfile = profileDoc(uid).get().await()
+            if (existingProfile.exists()) {
+                deleteBatch.delete(profileDoc(uid))
+            }
+            deleteBatch.commit().await()
+
+            writeBaselineBatch(uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun writeBaselineBatch(uid: String) {
+        val batch = db.batch()
+        batch.set(
+            profileDoc(uid),
+            mapOf(
+                "userId" to uid,
+                "bankBalance" to SpreadsheetBaseline.INITIAL_BANK_BALANCE,
+                "expectedInflow" to SpreadsheetBaseline.INITIAL_EXPECTED_INFLOW,
+                "monthlyExtra" to 0.0,
+                "monthlyExtraDescription" to SpreadsheetBaseline.INITIAL_MONTHLY_EXTRA_DESCRIPTION,
+                "calcExtra" to SpreadsheetBaseline.INITIAL_CALC_EXTRA,
+                "dailyPayAdvanceTotal" to 0.0,
+                "dailyPayFeesTotal" to 0.0,
+                "dailyPayTransferCount" to 0L,
+                "dailyPayDefaultFee" to SpreadsheetBaseline.INITIAL_DAILYPAY_DEFAULT_FEE,
+                "seeded" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.set(
+            extraIncomesCol(uid).document("extra_baseline"),
+            mapOf(
+                "userId" to uid,
+                "title" to "Monthly Extra",
+                "amount" to SpreadsheetBaseline.INITIAL_MONTHLY_EXTRA,
+                "sourceNote" to "Spreadsheet monthly buffer",
+                "sortOrder" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        SpreadsheetBaseline.payStreams.forEach { stream ->
+            batch.set(
+                payStreamsCol(uid).document(stream.docId),
+                mapOf(
+                    "userId" to uid,
+                    "personName" to stream.personName,
+                    "payAmount" to stream.payAmount,
+                    "frequency" to stream.frequency.name,
+                    "sortOrder" to stream.sortOrder,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        SpreadsheetBaseline.bills.forEach { bill ->
+            batch.set(
+                billsCol(uid).document(bill.docId),
+                mapOf(
+                    "userId" to uid,
+                    "name" to bill.name,
+                    "amount" to bill.amount,
+                    "dueDay" to bill.dueDay,
+                    "paid" to bill.paid,
+                    "debtBalance" to bill.debtBalance,
+                    "debtType" to bill.debtType.name,
+                    "apr" to bill.apr,
+                    "autoUpdateDebt" to bill.autoUpdateDebt,
+                    "lastAutoUpdatedCycle" to "",
+                    "sortOrder" to bill.sortOrder,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        batch.commit().await()
+    }
+
+    // --- Profile / Current Calc Mutations ---
+
+    suspend fun updateCurrentCalc(
+        userId: String,
+        bankBalance: Double,
+        expectedInflow: Double,
+        calcExtra: Double
+    ): Result<Unit> {
+        val path = "users/$userId/finance_profile/main"
+        return try {
+            val uid = requireUserId(userId)
+            require(bankBalance in -100_000_000.0..100_000_000.0) { "Bank balance out of range" }
+            require(expectedInflow in -100_000_000.0..100_000_000.0) { "Expected amount out of range" }
+            require(calcExtra in -100_000_000.0..100_000_000.0) { "Extra amount out of range" }
+
+            profileDoc(uid).update(
+                mapOf(
+                    "bankBalance" to bankBalance,
+                    "expectedInflow" to expectedInflow,
+                    "calcExtra" to calcExtra,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun quickUpdateBankBalance(
+        userId: String,
+        bankBalance: Double
+    ): Result<Unit> {
+        val path = "users/$userId/finance_profile/main"
+        return try {
+            val uid = requireUserId(userId)
+            require(bankBalance in -100_000_000.0..100_000_000.0) { "Bank balance out of range" }
+            profileDoc(uid).update(
+                mapOf(
+                    "bankBalance" to bankBalance,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMonthlyExtra(
+        userId: String,
+        monthlyExtra: Double,
+        monthlyExtraDescription: String
+    ): Result<Unit> {
+        val path = "users/$userId/finance_profile/main"
+        val trimmedDescription = monthlyExtraDescription.trim()
+        return try {
+            val uid = requireUserId(userId)
+            require(monthlyExtra in 0.0..100_000_000.0) { "Monthly extra must be non-negative" }
+            require(trimmedDescription.length <= 120) { "Description must be 120 characters or fewer" }
+
+            profileDoc(uid).update(
+                mapOf(
+                    "monthlyExtra" to monthlyExtra,
+                    "monthlyExtraDescription" to trimmedDescription,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- DailyPay Advance Mutations (Expected-only deduction) ---
+
+    private fun roundCurrency(value: Double): Double =
+        (value * 100.0).roundToLong() / 100.0
+
+    /**
+     * Logs a new DailyPay paycheck advance + variable transfer fee against the current Expected
+     * inflow without modifying bank balance or recurring income totals.
+     */
+    suspend fun logDailyPayAdvance(
+        userId: String,
+        currentProfile: FinanceProfile,
+        advanceAmount: Double,
+        feeAmount: Double,
+        saveAsDefaultFee: Boolean
+    ): Result<Unit> {
+        val path = "users/$userId/finance_profile/main"
+        return try {
+            val uid = requireUserId(userId)
+            require(advanceAmount > 0.0 && advanceAmount <= 100_000_000.0) { "Advance amount must be positive" }
+            require(feeAmount in 0.0..10_000.0) { "Fee must be between $0 and $10,000" }
+
+            val nextAdvance = roundCurrency(
+                (currentProfile.dailyPayAdvanceTotal + advanceAmount).coerceIn(0.0, 100_000_000.0)
+            )
+            val nextFees = roundCurrency(
+                (currentProfile.dailyPayFeesTotal + feeAmount).coerceIn(0.0, 100_000_000.0)
+            )
+            val nextCount = (currentProfile.dailyPayTransferCount + 1L).coerceIn(0L, 1000L)
+            val nextDefaultFee = if (saveAsDefaultFee) {
+                roundCurrency(feeAmount.coerceIn(0.0, 10_000.0))
+            } else {
+                roundCurrency(currentProfile.dailyPayDefaultFee.coerceIn(0.0, 10_000.0))
+            }
+
+            profileDoc(uid).update(
+                mapOf(
+                    "dailyPayAdvanceTotal" to nextAdvance,
+                    "dailyPayFeesTotal" to nextFees,
+                    "dailyPayTransferCount" to nextCount,
+                    "dailyPayDefaultFee" to nextDefaultFee,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Directly updates cumulative DailyPay advance total, fees total, transfer count,
+     * and the user's preferred variable default fee.
+     */
+    suspend fun updateDailyPayTotals(
+        userId: String,
+        advanceTotal: Double,
+        feesTotal: Double,
+        transferCount: Long,
+        defaultFee: Double
+    ): Result<Unit> {
+        val path = "users/$userId/finance_profile/main"
+        return try {
+            val uid = requireUserId(userId)
+            require(advanceTotal in 0.0..100_000_000.0) { "Advance total must be non-negative" }
+            require(feesTotal in 0.0..100_000_000.0) { "Fees total must be non-negative" }
+            require(defaultFee in 0.0..10_000.0) { "Default fee must be between $0 and $10,000" }
+
+            val cleanAdvance = roundCurrency(advanceTotal)
+            val cleanFees = roundCurrency(feesTotal)
+            val cleanCount = if (cleanAdvance <= 0.004 && cleanFees <= 0.004) {
+                0L
+            } else {
+                transferCount.coerceIn(1L, 1000L)
+            }
+
+            profileDoc(uid).update(
+                mapOf(
+                    "dailyPayAdvanceTotal" to cleanAdvance,
+                    "dailyPayFeesTotal" to cleanFees,
+                    "dailyPayTransferCount" to cleanCount,
+                    "dailyPayDefaultFee" to roundCurrency(defaultFee),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Resets active DailyPay advances and fees to $0.00 when payday arrives while preserving
+     * the user's configured variable default fee.
+     */
+    suspend fun clearDailyPayAdvances(userId: String): Result<Unit> {
+        val path = "users/$userId/finance_profile/main"
+        return try {
+            val uid = requireUserId(userId)
+            profileDoc(uid).update(
+                mapOf(
+                    "dailyPayAdvanceTotal" to 0.0,
+                    "dailyPayFeesTotal" to 0.0,
+                    "dailyPayTransferCount" to 0L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Monthly Bill Mutations ---
+
+    /**
+     * Toggles a bill's paid status. If marking Paid and the account has [MonthlyBill.autoUpdateDebt]
+     * enabled (and hasn't already auto-updated this billing cycle), automatically adds one month
+     * of APR interest and subtracts the monthly bill payment from [MonthlyBill.debtBalance].
+     *
+     * Returns the updated debt balance if auto-update ran, or null if only paid status changed.
+     */
+    suspend fun toggleBillPaid(
+        userId: String,
+        bill: MonthlyBill,
+        paid: Boolean
+    ): Result<Double?> {
+        val path = "users/$userId/bills/${bill.id}"
+        return try {
+            val uid = requireUserId(userId)
+            require(bill.id.isNotBlank()) { "Bill ID must not be blank" }
+
+            val cycleKey = currentBillingCycleKey()
+            val shouldAutoUpdate = paid &&
+                bill.autoUpdateDebt &&
+                bill.debtBalance > 0.004 &&
+                bill.amount > 0.004 &&
+                bill.lastAutoUpdatedCycle != cycleKey
+
+            if (shouldAutoUpdate) {
+                val estimate = bill.payoffEstimate
+                val nextBalance = estimate.nextCycleBalanceAfterPayment.coerceIn(0.0, 100_000_000.0)
+                val nextDebtType = if (nextBalance <= 0.004) DebtType.NONE else bill.resolvedDebtType
+                billsCol(uid).document(bill.id).update(
+                    mapOf(
+                        "paid" to true,
+                        "debtBalance" to nextBalance,
+                        "debtType" to nextDebtType.name,
+                        "lastAutoUpdatedCycle" to cycleKey,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(nextBalance)
+            } else {
+                billsCol(uid).document(bill.id).update(
+                    mapOf(
+                        "paid" to paid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(null)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Quick check-in for any debt account (Chase, Navy Federal, Auto, etc.): updates the live
+     * balance, APR, monthly payment, and Auto-Update toggle in one atomic write.
+     */
+    suspend fun quickUpdateDebtAccount(
+        userId: String,
+        bill: MonthlyBill,
+        debtBalance: Double,
+        apr: Double,
+        monthlyPayment: Double,
+        autoUpdateDebt: Boolean
+    ): Result<Unit> {
+        val path = "users/$userId/bills/${bill.id}"
+        return try {
+            val uid = requireUserId(userId)
+            require(bill.id.isNotBlank()) { "Bill ID must not be blank" }
+            require(debtBalance in 0.0..100_000_000.0) { "Debt balance must be non-negative" }
+            require(apr in 0.0..100.0) { "APR must be between 0% and 100%" }
+            require(monthlyPayment in 0.0..100_000_000.0) { "Monthly payment must be non-negative" }
+
+            val resolvedType = when {
+                debtBalance <= 0.004 -> DebtType.NONE
+                bill.resolvedDebtType == DebtType.NONE -> DebtType.SOFT
+                else -> bill.resolvedDebtType
+            }
+
+            billsCol(uid).document(bill.id).update(
+                mapOf(
+                    "amount" to monthlyPayment,
+                    "debtBalance" to debtBalance,
+                    "debtType" to resolvedType.name,
+                    "apr" to apr,
+                    "autoUpdateDebt" to autoUpdateDebt,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetAllBillsUnpaid(userId: String, billIds: List<String>): Result<Unit> {
+        val path = "users/$userId/bills"
+        return try {
+            val uid = requireUserId(userId)
+            if (billIds.isEmpty()) return Result.success(Unit)
+            val batch = db.batch()
+            billIds.filter { it.isNotBlank() }.forEach { id ->
+                batch.update(
+                    billsCol(uid).document(id),
+                    mapOf(
+                        "paid" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveBill(
+        userId: String,
+        existingBillId: String?,
+        name: String,
+        amount: Double,
+        dueDay: Long,
+        paid: Boolean,
+        debtBalance: Double,
+        debtType: DebtType,
+        apr: Double,
+        autoUpdateDebt: Boolean,
+        sortOrder: Long
+    ): Result<Unit> {
+        val trimmedName = name.trim()
+        val resolvedDebtType = if (debtBalance > 0.0 && debtType == DebtType.NONE) DebtType.SOFT else if (debtBalance <= 0.0) DebtType.NONE else debtType
+        val clampedApr = if (resolvedDebtType == DebtType.NONE) 0.0 else apr.coerceIn(0.0, 100.0)
+        val resolvedAutoUpdate = resolvedDebtType != DebtType.NONE && autoUpdateDebt
+        var path = "users/$userId/bills/${existingBillId ?: "new"}"
+        return try {
+            val uid = requireUserId(userId)
+            require(trimmedName.length in 1..80) { "Bill name must be between 1 and 80 characters" }
+            require(amount in 0.0..100_000_000.0) { "Amount must be non-negative" }
+            require(dueDay in 0L..31L) { "Due day must be between 0 and 31" }
+            require(debtBalance in 0.0..100_000_000.0) { "Debt balance must be non-negative" }
+            require(clampedApr in 0.0..100.0) { "APR must be between 0% and 100%" }
+            val clampedOrder = sortOrder.coerceIn(0L, 10000L)
+
+            if (existingBillId.isNullOrBlank()) {
+                val docRef = billsCol(uid).document()
+                path = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "name" to trimmedName,
+                        "amount" to amount,
+                        "dueDay" to dueDay,
+                        "paid" to paid,
+                        "debtBalance" to debtBalance,
+                        "debtType" to resolvedDebtType.name,
+                        "apr" to clampedApr,
+                        "autoUpdateDebt" to resolvedAutoUpdate,
+                        "lastAutoUpdatedCycle" to "",
+                        "sortOrder" to clampedOrder,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val docRef = billsCol(uid).document(existingBillId)
+                path = docRef.path
+                docRef.update(
+                    mapOf(
+                        "name" to trimmedName,
+                        "amount" to amount,
+                        "dueDay" to dueDay,
+                        "paid" to paid,
+                        "debtBalance" to debtBalance,
+                        "debtType" to resolvedDebtType.name,
+                        "apr" to clampedApr,
+                        "autoUpdateDebt" to resolvedAutoUpdate,
+                        "sortOrder" to clampedOrder,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingBillId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
+                path
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun logDebtPayment(
+        userId: String,
+        bill: MonthlyBill,
+        paymentAmount: Double,
+        markBillPaid: Boolean
+    ): Result<Unit> {
+        val path = "users/$userId/bills/${bill.id}"
+        return try {
+            val uid = requireUserId(userId)
+            require(bill.id.isNotBlank()) { "Bill ID must not be blank" }
+            require(paymentAmount > 0.0 && paymentAmount <= 100_000_000.0) { "Payment must be positive" }
+            val newBalance = (bill.debtBalance - paymentAmount).coerceAtLeast(0.0)
+            val newDebtType = if (newBalance <= 0.004) DebtType.NONE else bill.resolvedDebtType
+            val docRef = billsCol(uid).document(bill.id)
+
+            if (markBillPaid && !bill.paid) {
+                docRef.update(
+                    mapOf(
+                        "name" to bill.name,
+                        "amount" to bill.amount,
+                        "dueDay" to bill.dueDay,
+                        "paid" to true,
+                        "debtBalance" to newBalance,
+                        "debtType" to newDebtType.name,
+                        "sortOrder" to bill.sortOrder,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "debtBalance" to newBalance,
+                        "debtType" to newDebtType.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteBill(userId: String, billId: String): Result<Unit> {
+        val path = "users/$userId/bills/$billId"
+        return try {
+            val uid = requireUserId(userId)
+            require(billId.isNotBlank()) { "Bill ID must not be blank" }
+            billsCol(uid).document(billId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Pay Stream Mutations ---
+
+    suspend fun savePayStream(
+        userId: String,
+        existingStreamId: String?,
+        personName: String,
+        payAmount: Double,
+        frequency: PayFrequency,
+        sortOrder: Long
+    ): Result<Unit> {
+        val trimmedName = personName.trim()
+        var path = "users/$userId/pay_streams/${existingStreamId ?: "new"}"
+        return try {
+            val uid = requireUserId(userId)
+            require(trimmedName.length in 1..60) { "Name must be between 1 and 60 characters" }
+            require(payAmount in 0.0..100_000_000.0) { "Pay amount must be non-negative" }
+            val clampedOrder = sortOrder.coerceIn(0L, 10000L)
+
+            if (existingStreamId.isNullOrBlank()) {
+                val docRef = payStreamsCol(uid).document()
+                path = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "personName" to trimmedName,
+                        "payAmount" to payAmount,
+                        "frequency" to frequency.name,
+                        "sortOrder" to clampedOrder,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val docRef = payStreamsCol(uid).document(existingStreamId)
+                path = docRef.path
+                docRef.update(
+                    mapOf(
+                        "personName" to trimmedName,
+                        "payAmount" to payAmount,
+                        "frequency" to frequency.name,
+                        "sortOrder" to clampedOrder,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingStreamId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
+                path
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePayStream(userId: String, streamId: String): Result<Unit> {
+        val path = "users/$userId/pay_streams/$streamId"
+        return try {
+            val uid = requireUserId(userId)
+            require(streamId.isNotBlank()) { "Pay stream ID must not be blank" }
+            payStreamsCol(uid).document(streamId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Itemized Monthly Extra Income Mutations ---
+
+    suspend fun saveExtraIncome(
+        userId: String,
+        existingItemId: String?,
+        title: String,
+        amount: Double,
+        sourceNote: String,
+        sortOrder: Long,
+        clearLegacyProfileExtra: Boolean = false
+    ): Result<Unit> {
+        val trimmedTitle = title.trim()
+        val trimmedNote = sourceNote.trim()
+        var path = "users/$userId/extra_incomes/${existingItemId ?: "new"}"
+        return try {
+            val uid = requireUserId(userId)
+            require(trimmedTitle.length in 1..60) { "Title must be between 1 and 60 characters" }
+            require(amount in 0.0..100_000_000.0) { "Amount must be non-negative" }
+            require(trimmedNote.length <= 120) { "Source note must be 120 characters or fewer" }
+            val clampedOrder = sortOrder.coerceIn(0L, 10000L)
+
+            val batch = db.batch()
+            if (existingItemId.isNullOrBlank()) {
+                val docRef = extraIncomesCol(uid).document()
+                path = docRef.path
+                batch.set(
+                    docRef,
+                    mapOf(
+                        "userId" to uid,
+                        "title" to trimmedTitle,
+                        "amount" to roundCurrency(amount),
+                        "sourceNote" to trimmedNote,
+                        "sortOrder" to clampedOrder,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                val docRef = extraIncomesCol(uid).document(existingItemId)
+                path = docRef.path
+                batch.update(
+                    docRef,
+                    mapOf(
+                        "title" to trimmedTitle,
+                        "amount" to roundCurrency(amount),
+                        "sourceNote" to trimmedNote,
+                        "sortOrder" to clampedOrder,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            if (clearLegacyProfileExtra) {
+                batch.update(
+                    profileDoc(uid),
+                    mapOf(
+                        "monthlyExtra" to 0.0,
+                        "monthlyExtraDescription" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingItemId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
+                path
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteExtraIncome(
+        userId: String,
+        itemId: String,
+        alsoClearLegacyProfileExtra: Boolean = false
+    ): Result<Unit> {
+        val path = "users/$userId/extra_incomes/$itemId"
+        return try {
+            val uid = requireUserId(userId)
+            require(itemId.isNotBlank()) { "Extra income ID must not be blank" }
+            val batch = db.batch()
+            batch.delete(extraIncomesCol(uid).document(itemId))
+            if (alsoClearLegacyProfileExtra) {
+                batch.update(
+                    profileDoc(uid),
+                    mapOf(
+                        "monthlyExtra" to 0.0,
+                        "monthlyExtraDescription" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Savings Goals & Sinking Funds Mutations ---
+
+    suspend fun saveSavingsGoal(
+        userId: String,
+        existingGoalId: String?,
+        name: String,
+        category: SavingsCategory,
+        note: String,
+        currentAmount: Double,
+        targetAmount: Double,
+        monthlyContribution: Double,
+        sortOrder: Long
+    ): Result<Unit> {
+        val trimmedName = name.trim()
+        val trimmedNote = note.trim()
+        var path = "users/$userId/savings_goals/${existingGoalId ?: "new"}"
+        return try {
+            val uid = requireUserId(userId)
+            require(trimmedName.length in 1..60) { "Goal name must be between 1 and 60 characters" }
+            require(trimmedNote.length <= 120) { "Note must be 120 characters or fewer" }
+            require(currentAmount in 0.0..100_000_000.0) { "Current saved amount must be non-negative" }
+            require(targetAmount in 0.0..100_000_000.0) { "Target goal must be non-negative" }
+            require(monthlyContribution in 0.0..100_000_000.0) { "Monthly plan must be non-negative" }
+            val clampedOrder = sortOrder.coerceIn(0L, 10000L)
+
+            if (existingGoalId.isNullOrBlank()) {
+                val docRef = savingsGoalsCol(uid).document()
+                path = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "name" to trimmedName,
+                        "category" to category.name,
+                        "note" to trimmedNote,
+                        "currentAmount" to roundCurrency(currentAmount),
+                        "targetAmount" to roundCurrency(targetAmount),
+                        "monthlyContribution" to roundCurrency(monthlyContribution),
+                        "sortOrder" to clampedOrder,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val docRef = savingsGoalsCol(uid).document(existingGoalId)
+                path = docRef.path
+                docRef.update(
+                    mapOf(
+                        "name" to trimmedName,
+                        "category" to category.name,
+                        "note" to trimmedNote,
+                        "currentAmount" to roundCurrency(currentAmount),
+                        "targetAmount" to roundCurrency(targetAmount),
+                        "monthlyContribution" to roundCurrency(monthlyContribution),
+                        "sortOrder" to clampedOrder,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingGoalId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
+                path
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adjustSavingsGoalAmount(
+        userId: String,
+        goal: SavingsGoal,
+        deltaAmount: Double
+    ): Result<Unit> {
+        val path = "users/$userId/savings_goals/${goal.id}"
+        return try {
+            val uid = requireUserId(userId)
+            require(goal.id.isNotBlank()) { "Goal ID must not be blank" }
+            val nextAmount = roundCurrency((goal.currentAmount + deltaAmount).coerceIn(0.0, 100_000_000.0))
+            savingsGoalsCol(uid).document(goal.id).update(
+                mapOf(
+                    "currentAmount" to nextAmount,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSavingsGoal(userId: String, goalId: String): Result<Unit> {
+        val path = "users/$userId/savings_goals/$goalId"
+        return try {
+            val uid = requireUserId(userId)
+            require(goalId.isNotBlank()) { "Goal ID must not be blank" }
+            savingsGoalsCol(uid).document(goalId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- New Month Snapshot Archive & Wipe ---
+
+    suspend fun archiveAndWipeMonth(
+        userId: String,
+        summary: FinanceSummary,
+        options: WipeMonthOptions
+    ): Result<Unit> {
+        val path = "users/$userId/monthly_snapshots"
+        return try {
+            val uid = requireUserId(userId)
+            val label = options.monthLabel.trim().ifBlank { currentBillingCycleKey() }.take(40)
+            val note = options.note.trim().take(200)
+            val cycleKey = currentBillingCycleKey().take(16)
+
+            val billsRecap = summary.bills
+                .joinToString(" • ") { b ->
+                    val status = if (b.paid) "Paid" else "To Go"
+                    "${b.name} ${formatUsdCompact(b.amount)} ($status)"
+                }
+                .take(1500)
+
+            val extraRecap = if (summary.extraIncomes.isNotEmpty()) {
+                summary.extraIncomes
+                    .joinToString(" • ") { e -> "${e.title} ${formatUsdCompact(e.amount)}" }
+                    .take(600)
+            } else if (summary.monthlyExtra > 0.004) {
+                val desc = summary.monthlyExtraDescription.ifBlank { "Monthly Extra" }
+                "$desc ${formatUsdCompact(summary.monthlyExtra)}".take(600)
+            } else {
+                ""
+            }
+
+            val batch = db.batch()
+
+            // 1. Save full immutable monthly snapshot to log if enabled
+            if (options.saveSnapshot) {
+                val snapRef = monthlySnapshotsCol(uid).document()
+                batch.set(
+                    snapRef,
+                    mapOf(
+                        "userId" to uid,
+                        "monthLabel" to label,
+                        "cycleKey" to cycleKey,
+                        "bankBalance" to roundCurrency(summary.profile.bankBalance),
+                        "expectedInflow" to roundCurrency(summary.netExpectedInflow),
+                        "calcExtra" to roundCurrency(summary.profile.calcExtra),
+                        "dailyPayDeduction" to roundCurrency(summary.dailyPayTotalDeduction),
+                        "leftForMonth" to roundCurrency(summary.currentCalcLeft),
+                        "combinedIncome" to roundCurrency(summary.combinedMonthlyIncome),
+                        "extraIncomeTotal" to roundCurrency(summary.monthlyExtra),
+                        "totalBills" to roundCurrency(summary.totalMonthlyBills),
+                        "billsPaidTotal" to roundCurrency(summary.billsPaidTotal),
+                        "billsToGoTotal" to roundCurrency(summary.billsToGoTotal),
+                        "paidBillCount" to summary.paidCount.toLong().coerceIn(0L, 10000L),
+                        "totalBillCount" to summary.totalBillCount.toLong().coerceIn(0L, 10000L),
+                        "monthlyNetDiff" to roundCurrency(summary.monthlyDiff),
+                        "totalDebt" to roundCurrency(summary.totalDebt),
+                        "totalSavings" to roundCurrency(summary.totalSavingsCurrent),
+                        "note" to note,
+                        "billsSummary" to billsRecap,
+                        "extraIncomeSummary" to extraRecap,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            // 2. Wipe bills paid status if selected
+            if (options.resetBillsUnpaid) {
+                summary.bills
+                    .filter { it.paid && it.id.isNotBlank() }
+                    .forEach { bill ->
+                        batch.update(
+                            billsCol(uid).document(bill.id),
+                            mapOf(
+                                "paid" to false,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+            }
+
+            // 3. Wipe profile monthly fields (DailyPay, Expected/Calc Extra, optional Bank)
+            val profileUpdates = mutableMapOf<String, Any>()
+            if (options.clearDailyPay) {
+                profileUpdates["dailyPayAdvanceTotal"] = 0.0
+                profileUpdates["dailyPayFeesTotal"] = 0.0
+                profileUpdates["dailyPayTransferCount"] = 0L
+            }
+            if (options.resetExpectedAndExtra) {
+                profileUpdates["expectedInflow"] = 0.0
+                profileUpdates["calcExtra"] = 0.0
+            }
+            if (options.resetBankBalance) {
+                profileUpdates["bankBalance"] = 0.0
+            }
+            if (options.clearExtraIncomes) {
+                profileUpdates["monthlyExtra"] = 0.0
+                profileUpdates["monthlyExtraDescription"] = ""
+                summary.extraIncomes
+                    .filter { it.id.isNotBlank() }
+                    .forEach { extra ->
+                        batch.delete(extraIncomesCol(uid).document(extra.id))
+                    }
+            }
+            if (profileUpdates.isNotEmpty()) {
+                profileUpdates["updatedAt"] = FieldValue.serverTimestamp()
+                batch.update(profileDoc(uid), profileUpdates)
+            }
+
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMonthlySnapshot(userId: String, snapshotId: String): Result<Unit> {
+        val path = "users/$userId/monthly_snapshots/$snapshotId"
+        return try {
+            val uid = requireUserId(userId)
+            require(snapshotId.isNotBlank()) { "Snapshot ID must not be blank" }
+            monthlySnapshotsCol(uid).document(snapshotId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun formatUsdCompact(amount: Double): String =
+        String.format(java.util.Locale.US, "$%,.2f", amount)
+}

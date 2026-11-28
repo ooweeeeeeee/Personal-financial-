@@ -1,0 +1,148 @@
+<resources>
+    <string name="app_name">Personal Finance</string>
+
+    <!-- Auth -->
+    <string name="auth_tagline">Personal Household Finance</string>
+    <string name="auth_headline">Clarity for every paycheck, bill, and balance.</string>
+    <string name="auth_subtitle">Replace your spreadsheet with a living, synced financial dashboard built around your monthly rhythm.</string>
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="auth_signing_in">Signing in…</string>
+    <string name="auth_sync_note">Your ledger syncs privately to your Google account.</string>
+
+    <!-- Navigation -->
+    <string name="nav_overview">Overview</string>
+    <string name="nav_bills">Bills</string>
+    <string name="nav_debt">Debt</string>
+    <string name="nav_savings">Savings</string>
+    <string name="nav_income">Income</string>
+
+    <!-- Overview & Current Calc -->
+    <string name="overview_title">Personal Finance</string>
+    <string name="current_calc_title">Current Calc</string>
+    <string name="current_calc_left_label">Left After Bills To Go</string>
+    <string name="current_calc_bank">Bank</string>
+    <string name="current_calc_expected">Expected</string>
+    <string name="current_calc_extra">Extra</string>
+    <string name="current_calc_togo">Bills To Go</string>
+    <string name="current_calc_edit_hint">Tap any figure to adjust</string>
+    <string name="hub_left_for_month">Left For This Month</string>
+    <string name="hub_adjust_balances_cta">Adjust Bank, Expected &amp; Extra</string>
+    <string name="hub_show_formula_details">View Cash-Flow Breakdown</string>
+    <string name="hub_hide_formula_details">Hide Cash-Flow Breakdown</string>
+    <string name="hub_quick_accounts_title">Quick Balance Check-In</string>
+    <string name="hub_quick_accounts_subtitle">Tap Bank or any debt account to update its balance</string>
+    <string name="hub_reminders_title">Reminders &amp; What\'s Next</string>
+    <string name="hub_bank_account_label">Checking / Bank</string>
+    <string name="hub_quick_update_label">Update</string>
+    <string name="hub_wipe_month_button">New Month</string>
+    <string name="hub_history_log_button">History</string>
+    <string name="debt_auto_update_title">Auto-Update Balance on Paid</string>
+    <string name="debt_auto_update_desc">Adds 1 month of APR interest and subtracts your monthly payment when marked Paid.</string>
+    <string name="dailypay_title">DailyPay Advance</string>
+    <string name="dailypay_empty_desc">Deducts paycheck advances and transfer fees from Expected only — Bank and Income totals stay untouched.</string>
+    <string name="dailypay_log_button">Log Advance</string>
+    <string name="dailypay_clear_button">Payday Reset</string>
+    <string name="dailypay_edit_fee_button">Edit Fee</string>
+    <string name="dailypay_sheet_title">DailyPay Advance</string>
+    <string name="dailypay_sheet_subtitle">Adjusts Expected only — never changes Bank or Income totals</string>
+    <string name="dailypay_mode_add">Add Advance</string>
+    <string name="dailypay_mode_manage">Edit Total &amp; Fee</string>
+    <string name="dailypay_remember_fee">Save as my default DailyPay fee</string>
+    <string name="monthly_pulse_title">Monthly Pulse</string>
+    <string name="monthly_overview_title">Monthly Overview</string>
+    <string name="monthly_overview_net_label">Net Cash Flow</string>
+    <string name="monthly_overview_paychecks_in">Paychecks &amp; Extra</string>
+    <string name="monthly_overview_bills_out">Monthly Bills</string>
+    <string name="monthly_overview_show_breakdown">Show Breakdown</string>
+    <string name="monthly_overview_hide_breakdown">Hide Breakdown</string>
+    <string name="combined_income_label">Combined Monthly</string>
+    <string name="monthly_bills_label">Monthly Bills</string>
+    <string name="monthly_surplus_label">Monthly Diff</string>
+    <string name="up_next_title">Bills To Go</string>
+    <string name="all_bills_paid_title">All caught up</string>
+    <string name="all_bills_paid_subtitle">Every monthly bill is marked paid for this cycle.</string>
+    <string name="yearly_outlook_title">Yearly Outlook</string>
+    <string name="yearly_total_label">Yearly Income</string>
+    <string name="yearly_bills_label">Yearly Bills</string>
+    <string name="yearly_diff_label">Yearly Diff</string>
+
+    <!-- Bills -->
+    <string name="bills_title">Monthly Bills</string>
+    <string name="bills_add">Add Bill</string>
+    <string name="bills_reset_month">New Month</string>
+    <string name="bills_filter_all">All</string>
+    <string name="bills_filter_togo">To Go</string>
+    <string name="bills_filter_paid">Paid</string>
+    <string name="bills_filter_debt">Debt</string>
+    <string name="bills_due_flexible">Flexible</string>
+    <string name="bills_paid_badge">Paid</string>
+    <string name="bills_togo_badge">To Go</string>
+
+    <!-- Debt -->
+    <string name="debt_title">Debt Overview</string>
+    <string name="debt_add_account">Add Debt</string>
+    <string name="debt_total_label">Total Debt Balance</string>
+    <string name="debt_soft_label">Soft Debt</string>
+    <string name="debt_soft_desc">Credit &amp; Store Cards</string>
+    <string name="debt_hard_label">Hard Debt</string>
+    <string name="debt_hard_desc">Auto &amp; Installment</string>
+    <string name="debt_log_payment">Log Payment</string>
+    <string name="debt_empty_title">Debt-free workspace</string>
+    <string name="debt_empty_subtitle">Add a debt account to track balances, APR, and payoff timelines here.</string>
+
+    <!-- Savings -->
+    <string name="savings_title">Savings Goals</string>
+    <string name="savings_add_goal">New Goal</string>
+    <string name="savings_total_label">Total Saved</string>
+    <string name="savings_empty_title">Start your first savings bucket</string>
+    <string name="savings_empty_subtitle">Set goals for vehicle maintenance, hobbies, trips, or life wants and track every deposit.</string>
+
+    <!-- Monthly Snapshots & Wipe -->
+    <string name="wipe_month_title">New Month Wipe &amp; Snapshot</string>
+    <string name="wipe_month_subtitle">Archive this month\'s numbers into your log, then clear what you need for a fresh start.</string>
+    <string name="wipe_month_cta">Save Snapshot &amp; Wipe</string>
+    <string name="wipe_month_only_cta">Wipe Selected Now</string>
+    <string name="history_log_title">Monthly History Log</string>
+    <string name="history_log_empty_title">No monthly snapshots yet</string>
+    <string name="history_log_empty_subtitle">Use New Month Wipe when a new month starts to save a snapshot of your cash flow, bills, debt, and savings here.</string>
+
+    <!-- Income & Plan -->
+    <string name="income_title">Income &amp; Plan</string>
+    <string name="income_streams_title">Pay Schedules</string>
+    <string name="income_add_stream">Add Pay Stream</string>
+    <string name="income_monthly_extra_title">Monthly Extra Income</string>
+    <string name="income_monthly_extra_add">Add Extra</string>
+    <string name="income_monthly_extra_desc">Added to combined monthly income when calculating your monthly diff.</string>
+    <string name="income_monthly_extra_desc_label">Description / Source</string>
+    <string name="income_monthly_extra_desc_placeholder">e.g. Side Hustle, Freelance, Stipend</string>
+    <string name="account_section_title">Account &amp; Sync</string>
+    <string name="account_reset_baseline">Restore Spreadsheet Defaults</string>
+    <string name="account_sign_out">Sign Out</string>
+
+    <!-- Biometric Security -->
+    <string name="security_section_title">App Security</string>
+    <string name="biometric_lock_title">Biometric App Lock</string>
+    <string name="biometric_lock_desc_enabled">Fingerprint or face unlock is required when opening Personal Finance.</string>
+    <string name="biometric_lock_desc_disabled">Optional fingerprint or face unlock layer to protect your financial data.</string>
+    <string name="biometric_lock_desc_none_enrolled">Set up a fingerprint, face unlock, or screen lock in device settings to enable.</string>
+    <string name="biometric_lock_desc_unavailable">Biometric authentication is not supported on this device.</string>
+    <string name="biometric_setup_device">Set Up Biometrics</string>
+    <string name="biometric_lock_now">Lock Now</string>
+    <string name="biometric_screen_title">Personal Finance Locked</string>
+    <string name="biometric_screen_subtitle">Verify with your fingerprint or face unlock to access your personal financial dashboard.</string>
+    <string name="biometric_unlock_button">Unlock with Biometrics</string>
+    <string name="biometric_prompt_unlock_title">Unlock Personal Finance</string>
+    <string name="biometric_prompt_unlock_subtitle">Confirm your identity to view your financial ledger</string>
+    <string name="biometric_prompt_enable_title">Enable Biometric Lock</string>
+    <string name="biometric_prompt_enable_subtitle">Verify your identity to protect Personal Finance on launch</string>
+    <string name="biometric_prompt_disable_title">Disable Biometric Lock</string>
+    <string name="biometric_prompt_disable_subtitle">Verify your identity to turn off biometric protection</string>
+    <string name="biometric_cancelled_hint">Authentication cancelled. Tap below whenever you are ready to unlock.</string>
+
+    <!-- Common Actions -->
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_edit">Edit</string>
+</resources>
