@@ -9,6 +9,9 @@ import com.example.data.ExtraIncomeItem
 import com.example.data.FinanceProfile
 import com.example.data.FinanceRepository
 import com.example.data.FinanceSummary
+import com.example.data.HouseholdPartner
+import com.example.data.HouseholdSyncMode
+import com.example.data.HouseholdSyncStatus
 import com.example.data.MonthlyBill
 import com.example.data.MonthlySnapshot
 import com.example.data.PayFrequency
@@ -19,6 +22,8 @@ import com.example.data.SpendImportance
 import com.example.data.WipeMonthOptions
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,6 +32,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -50,10 +60,22 @@ enum class BillSort(val label: String) {
     NAME_ASC("Name A–Z")
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class FinanceViewModel(
     private val repository: FinanceRepository,
-    private val currentUserId: String
+    private val currentUserId: String,
+    defaultUserDisplayName: String = "",
+    private val userEmail: String = ""
 ) : ViewModel() {
+
+    private val fallbackDisplayName: String = defaultUserDisplayName
+        .trim()
+        .ifBlank {
+            userEmail.substringBefore("@")
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
+        .ifBlank { "Partner" }
+        .take(60)
 
     private val _billFilter = MutableStateFlow(BillFilter.ALL)
     val billFilter: StateFlow<BillFilter> = _billFilter.asStateFlow()
@@ -64,53 +86,147 @@ class FinanceViewModel(
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+    private val _isSyncActionRunning = MutableStateFlow(false)
+    val isSyncActionRunning: StateFlow<Boolean> = _isSyncActionRunning.asStateFlow()
+
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarMessage = _snackbarMessage.asSharedFlow()
 
-    private val coreStreamsFlow = combine(
-        repository.observeProfile(currentUserId),
-        repository.observePayStreams(currentUserId),
-        repository.observeBills(currentUserId)
-    ) { profile, payStreams, bills ->
-        Triple(profile, payStreams, bills)
-    }
+    private val _activeSyncStatus = MutableStateFlow(
+        HouseholdSyncStatus(
+            myUid = currentUserId,
+            activeLedgerUid = currentUserId,
+            mode = HouseholdSyncMode.SOLO,
+            myDisplayName = fallbackDisplayName
+        )
+    )
+    val householdSyncStatus: StateFlow<HouseholdSyncStatus> = _activeSyncStatus.asStateFlow()
+
+    private var personalSeedRequested = false
+
+    private data class ResolvedLedgerTarget(
+        val ledgerUid: String,
+        val mode: HouseholdSyncMode,
+        val myDisplayName: String,
+        val hostName: String,
+        val activeInviteCode: String
+    )
 
     private data class ExtendedLedgerStreams(
         val extraIncomes: List<ExtraIncomeItem>,
         val savingsGoals: List<SavingsGoal>,
         val monthlySnapshots: List<MonthlySnapshot>,
-        val dailySpends: List<DailySpend>
+        val dailySpends: List<DailySpend>,
+        val partners: List<HouseholdPartner>
     )
 
-    private val extendedStreamsFlow = combine(
-        repository.observeExtraIncomes(currentUserId),
-        repository.observeSavingsGoals(currentUserId),
-        repository.observeMonthlySnapshots(currentUserId),
-        repository.observeDailySpends(currentUserId)
-    ) { extraIncomes, savingsGoals, monthlySnapshots, dailySpends ->
-        ExtendedLedgerStreams(extraIncomes, savingsGoals, monthlySnapshots, dailySpends)
-    }
+    private val resolvedTargetFlow: Flow<ResolvedLedgerTarget> =
+        repository.observeHouseholdConfig(currentUserId)
+            .flatMapLatest { config ->
+                val myName = config?.displayName?.ifBlank { fallbackDisplayName } ?: fallbackDisplayName
+                if (
+                    config != null &&
+                    config.resolvedMode == HouseholdSyncMode.PARTNER &&
+                    config.activeHostUid.isNotBlank() &&
+                    config.activeHostUid != currentUserId
+                ) {
+                    val hostUid = config.activeHostUid
+                    repository.observeMyPartnerMembership(hostUid, currentUserId)
+                        .map { membership ->
+                            if (membership != null) {
+                                ResolvedLedgerTarget(
+                                    ledgerUid = hostUid,
+                                    mode = HouseholdSyncMode.PARTNER,
+                                    myDisplayName = membership.partnerName.ifBlank { myName },
+                                    hostName = membership.hostName.ifBlank { config.hostName },
+                                    activeInviteCode = ""
+                                )
+                            } else {
+                                handleRemoteUnlinkDetected(myName)
+                                ResolvedLedgerTarget(
+                                    ledgerUid = currentUserId,
+                                    mode = HouseholdSyncMode.SOLO,
+                                    myDisplayName = myName,
+                                    hostName = "",
+                                    activeInviteCode = ""
+                                )
+                            }
+                        }
+                } else {
+                    ensurePersonalBaselineSeededOnce()
+                    flowOf(
+                        ResolvedLedgerTarget(
+                            ledgerUid = currentUserId,
+                            mode = config?.resolvedMode ?: HouseholdSyncMode.SOLO,
+                            myDisplayName = myName,
+                            hostName = config?.hostName.orEmpty(),
+                            activeInviteCode = config?.activeInviteCode.orEmpty()
+                        )
+                    )
+                }
+            }
+            .distinctUntilChanged()
 
-    val uiState: StateFlow<FinanceUiState> = combine(
-        coreStreamsFlow,
-        extendedStreamsFlow
-    ) { (profile, payStreams, bills), extended ->
-        if (profile == null) {
-            FinanceUiState.Loading
-        } else {
-            FinanceUiState.Success(
-                FinanceSummary(
-                    profile = profile,
-                    payStreams = payStreams,
-                    bills = bills,
-                    extraIncomes = extended.extraIncomes,
-                    savingsGoals = extended.savingsGoals,
-                    monthlySnapshots = extended.monthlySnapshots,
-                    dailySpends = extended.dailySpends
+    val uiState: StateFlow<FinanceUiState> = resolvedTargetFlow
+        .flatMapLatest { target ->
+            val coreFlow = combine(
+                repository.observeProfile(target.ledgerUid),
+                repository.observePayStreams(target.ledgerUid),
+                repository.observeBills(target.ledgerUid)
+            ) { profile, payStreams, bills ->
+                Triple(profile, payStreams, bills)
+            }
+
+            val extendedFlow = combine(
+                repository.observeExtraIncomes(target.ledgerUid),
+                repository.observeSavingsGoals(target.ledgerUid),
+                repository.observeMonthlySnapshots(target.ledgerUid),
+                repository.observeDailySpends(target.ledgerUid),
+                repository.observePartners(target.ledgerUid)
+            ) { extraIncomes, savingsGoals, monthlySnapshots, dailySpends, partners ->
+                ExtendedLedgerStreams(
+                    extraIncomes = extraIncomes,
+                    savingsGoals = savingsGoals,
+                    monthlySnapshots = monthlySnapshots,
+                    dailySpends = dailySpends,
+                    partners = partners
                 )
-            )
+            }
+
+            combine(coreFlow, extendedFlow) { (profile, payStreams, bills), extended ->
+                val syncStatus = HouseholdSyncStatus(
+                    myUid = currentUserId,
+                    activeLedgerUid = target.ledgerUid,
+                    mode = target.mode,
+                    myDisplayName = target.myDisplayName,
+                    hostName = target.hostName,
+                    activeInviteCode = target.activeInviteCode,
+                    partners = extended.partners
+                )
+                _activeSyncStatus.value = syncStatus
+
+                if (profile == null) {
+                    if (target.ledgerUid == currentUserId) {
+                        ensurePersonalBaselineSeededOnce()
+                    }
+                    FinanceUiState.Loading
+                } else {
+                    FinanceUiState.Success(
+                        FinanceSummary(
+                            profile = profile,
+                            payStreams = payStreams,
+                            bills = bills,
+                            extraIncomes = extended.extraIncomes,
+                            savingsGoals = extended.savingsGoals,
+                            monthlySnapshots = extended.monthlySnapshots,
+                            dailySpends = extended.dailySpends,
+                            householdSync = syncStatus
+                        )
+                    )
+                }
+            }
         }
-    }
+        .onEach { /* keeps _activeSyncStatus synchronized */ }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -130,8 +246,23 @@ class FinanceViewModel(
             initialValue = FinanceUiState.Loading
         )
 
-    init {
+    private val activeLedgerUid: String
+        get() = _activeSyncStatus.value.activeLedgerUid.ifBlank { currentUserId }
+
+    private val activeActorName: String
+        get() = _activeSyncStatus.value.myDisplayName.ifBlank { fallbackDisplayName }
+
+    private fun ensurePersonalBaselineSeededOnce() {
+        if (personalSeedRequested) return
+        personalSeedRequested = true
         ensureBaselineSeeded()
+    }
+
+    private fun handleRemoteUnlinkDetected(myName: String) {
+        viewModelScope.launch {
+            repository.resetStalePartnerConfigToSolo(currentUserId, myName)
+            _snackbarMessage.tryEmit("Household link ended — viewing your personal ledger")
+        }
     }
 
     fun ensureBaselineSeeded() {
@@ -144,6 +275,126 @@ class FinanceViewModel(
             }
         }
     }
+
+    // --- Household Partner Sync Actions ---
+
+    fun generatePartnerInviteCode(
+        customHostName: String = activeActorName,
+        onCodeGenerated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isSyncActionRunning.value = true
+            try {
+                val hostName = customHostName.trim().ifBlank { activeActorName }
+                val result = repository.generatePartnerInviteCode(
+                    myUid = currentUserId,
+                    hostDisplayName = hostName,
+                    hostEmail = userEmail
+                )
+                result
+                    .onSuccess { code ->
+                        _snackbarMessage.tryEmit("Invite code ready to share with your partner")
+                        onCodeGenerated(code)
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.tryEmit(
+                            err.localizedMessage ?: "Could not create invite code."
+                        )
+                    }
+            } finally {
+                _isSyncActionRunning.value = false
+            }
+        }
+    }
+
+    fun revokePartnerInviteCode() {
+        val code = _activeSyncStatus.value.activeInviteCode
+        if (code.isBlank()) return
+        viewModelScope.launch {
+            _isSyncActionRunning.value = true
+            try {
+                repository.revokePartnerInviteCode(currentUserId, code)
+                    .onSuccess { _snackbarMessage.tryEmit("Invite code revoked") }
+                    .onFailure { err ->
+                        _snackbarMessage.tryEmit(err.localizedMessage ?: "Could not revoke code.")
+                    }
+            } finally {
+                _isSyncActionRunning.value = false
+            }
+        }
+    }
+
+    fun joinHouseholdWithCode(
+        rawCode: String,
+        partnerDisplayName: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isSyncActionRunning.value = true
+            try {
+                val cleanName = partnerDisplayName.trim().ifBlank { activeActorName }
+                val result = repository.joinHouseholdWithCode(
+                    myUid = currentUserId,
+                    rawCode = rawCode,
+                    partnerDisplayName = cleanName,
+                    partnerEmail = userEmail
+                )
+                result
+                    .onSuccess { hostName ->
+                        _snackbarMessage.tryEmit("Synced live with $hostName's household ledger!")
+                        onSuccess()
+                    }
+                    .onFailure { err ->
+                        val msg = err.localizedMessage ?: "Could not link with invite code."
+                        onError(msg)
+                    }
+            } finally {
+                _isSyncActionRunning.value = false
+            }
+        }
+    }
+
+    fun unlinkPartner(partnerUidToRemove: String) {
+        val status = _activeSyncStatus.value
+        val hostUid = if (status.isPartnerGuest) status.activeLedgerUid else currentUserId
+        viewModelScope.launch {
+            _isSyncActionRunning.value = true
+            try {
+                val result = repository.unlinkPartner(
+                    myUid = currentUserId,
+                    hostUid = hostUid,
+                    partnerUidToRemove = partnerUidToRemove,
+                    fallbackDisplayName = activeActorName
+                )
+                result
+                    .onSuccess {
+                        val msg = if (partnerUidToRemove == currentUserId) {
+                            "Left shared ledger — switched back to your personal ledger"
+                        } else {
+                            "Partner unlinked from your household ledger"
+                        }
+                        _snackbarMessage.tryEmit(msg)
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.tryEmit(err.localizedMessage ?: "Could not unlink partner.")
+                    }
+            } finally {
+                _isSyncActionRunning.value = false
+            }
+        }
+    }
+
+    fun updateMyHouseholdDisplayName(newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        val status = _activeSyncStatus.value
+        runMutation("Display name saved as $trimmed") {
+            repository.updateHouseholdDisplayName(currentUserId, status, trimmed)
+        }
+    }
+
+    // --- Ledger Filters & Financial Mutations ---
 
     fun setBillFilter(filter: BillFilter) {
         _billFilter.value = filter
@@ -159,13 +410,23 @@ class FinanceViewModel(
         calcExtra: Double
     ) {
         runMutation("Current Calc updated") {
-            repository.updateCurrentCalc(currentUserId, bankBalance, expectedInflow, calcExtra)
+            repository.updateCurrentCalc(
+                userId = activeLedgerUid,
+                bankBalance = bankBalance,
+                expectedInflow = expectedInflow,
+                calcExtra = calcExtra,
+                actorName = activeActorName
+            )
         }
     }
 
     fun quickUpdateBankBalance(bankBalance: Double) {
         runMutation("Bank balance updated") {
-            repository.quickUpdateBankBalance(currentUserId, bankBalance)
+            repository.quickUpdateBankBalance(
+                userId = activeLedgerUid,
+                bankBalance = bankBalance,
+                actorName = activeActorName
+            )
         }
     }
 
@@ -178,19 +439,25 @@ class FinanceViewModel(
     ) {
         runMutation("${bill.name} balance & APR saved") {
             repository.quickUpdateDebtAccount(
-                userId = currentUserId,
+                userId = activeLedgerUid,
                 bill = bill,
                 debtBalance = debtBalance,
                 apr = apr,
                 monthlyPayment = monthlyPayment,
-                autoUpdateDebt = autoUpdateDebt
+                autoUpdateDebt = autoUpdateDebt,
+                actorName = activeActorName
             )
         }
     }
 
     fun updateMonthlyExtra(monthlyExtra: Double, monthlyExtraDescription: String) {
         runMutation("Monthly extra updated") {
-            repository.updateMonthlyExtra(currentUserId, monthlyExtra, monthlyExtraDescription)
+            repository.updateMonthlyExtra(
+                userId = activeLedgerUid,
+                monthlyExtra = monthlyExtra,
+                monthlyExtraDescription = monthlyExtraDescription,
+                actorName = activeActorName
+            )
         }
     }
 
@@ -204,11 +471,12 @@ class FinanceViewModel(
         val formatted = String.format(java.util.Locale.US, "$%,.2f", deduction)
         runMutation("DailyPay -$formatted reflected in Expected") {
             repository.logDailyPayAdvance(
-                userId = currentUserId,
+                userId = activeLedgerUid,
                 currentProfile = currentProfile,
                 advanceAmount = advanceAmount,
                 feeAmount = feeAmount,
-                saveAsDefaultFee = saveAsDefaultFee
+                saveAsDefaultFee = saveAsDefaultFee,
+                actorName = activeActorName
             )
         }
     }
@@ -221,25 +489,34 @@ class FinanceViewModel(
     ) {
         runMutation("DailyPay settings updated") {
             repository.updateDailyPayTotals(
-                userId = currentUserId,
+                userId = activeLedgerUid,
                 advanceTotal = advanceTotal,
                 feesTotal = feesTotal,
                 transferCount = transferCount,
-                defaultFee = defaultFee
+                defaultFee = defaultFee,
+                actorName = activeActorName
             )
         }
     }
 
     fun clearDailyPayAdvances() {
         runMutation("DailyPay cleared for payday") {
-            repository.clearDailyPayAdvances(currentUserId)
+            repository.clearDailyPayAdvances(
+                userId = activeLedgerUid,
+                actorName = activeActorName
+            )
         }
     }
 
     fun toggleBillPaid(bill: MonthlyBill) {
         val nextPaid = !bill.paid
         viewModelScope.launch {
-            val result = repository.toggleBillPaid(currentUserId, bill, nextPaid)
+            val result = repository.toggleBillPaid(
+                userId = activeLedgerUid,
+                bill = bill,
+                paid = nextPaid,
+                actorName = activeActorName
+            )
             result
                 .onSuccess { autoUpdatedBalance ->
                     if (autoUpdatedBalance != null) {
@@ -260,7 +537,11 @@ class FinanceViewModel(
             return
         }
         runMutation("New month started — all bills marked To Go") {
-            repository.resetAllBillsUnpaid(currentUserId, ids)
+            repository.resetAllBillsUnpaid(
+                userId = activeLedgerUid,
+                billIds = ids,
+                actorName = activeActorName
+            )
         }
     }
 
@@ -280,7 +561,7 @@ class FinanceViewModel(
         val message = if (existingBill == null) "Bill added" else "Bill updated"
         runMutation(message) {
             repository.saveBill(
-                userId = currentUserId,
+                userId = activeLedgerUid,
                 existingBillId = existingBill?.id,
                 name = name,
                 amount = amount,
@@ -290,20 +571,27 @@ class FinanceViewModel(
                 debtType = debtType,
                 apr = apr,
                 autoUpdateDebt = autoUpdateDebt,
-                sortOrder = order
+                sortOrder = order,
+                actorName = activeActorName
             )
         }
     }
 
     fun deleteBill(billId: String) {
         runMutation("Bill removed") {
-            repository.deleteBill(currentUserId, billId)
+            repository.deleteBill(activeLedgerUid, billId)
         }
     }
 
     fun logDebtPayment(bill: MonthlyBill, paymentAmount: Double, markBillPaid: Boolean) {
         runMutation("Payment logged for ${bill.name}") {
-            repository.logDebtPayment(currentUserId, bill, paymentAmount, markBillPaid)
+            repository.logDebtPayment(
+                userId = activeLedgerUid,
+                bill = bill,
+                paymentAmount = paymentAmount,
+                markBillPaid = markBillPaid,
+                actorName = activeActorName
+            )
         }
     }
 
@@ -318,19 +606,20 @@ class FinanceViewModel(
         val message = if (existingStream == null) "Pay schedule added" else "Pay schedule updated"
         runMutation(message) {
             repository.savePayStream(
-                userId = currentUserId,
+                userId = activeLedgerUid,
                 existingStreamId = existingStream?.id,
                 personName = personName,
                 payAmount = payAmount,
                 frequency = frequency,
-                sortOrder = order
+                sortOrder = order,
+                actorName = activeActorName
             )
         }
     }
 
     fun deletePayStream(streamId: String) {
         runMutation("Pay schedule removed") {
-            repository.deletePayStream(currentUserId, streamId)
+            repository.deletePayStream(activeLedgerUid, streamId)
         }
     }
 
@@ -348,20 +637,21 @@ class FinanceViewModel(
         val message = if (existingItem == null) "Extra income added" else "Extra income updated"
         runMutation(message) {
             repository.saveExtraIncome(
-                userId = currentUserId,
+                userId = activeLedgerUid,
                 existingItemId = existingItem?.id,
                 title = title,
                 amount = amount,
                 sourceNote = sourceNote,
                 sortOrder = order,
-                clearLegacyProfileExtra = clearLegacyProfileExtra
+                clearLegacyProfileExtra = clearLegacyProfileExtra,
+                actorName = activeActorName
             )
         }
     }
 
     fun deleteExtraIncome(itemId: String, alsoClearLegacyProfileExtra: Boolean = false) {
         runMutation("Extra income removed") {
-            repository.deleteExtraIncome(currentUserId, itemId, alsoClearLegacyProfileExtra)
+            repository.deleteExtraIncome(activeLedgerUid, itemId, alsoClearLegacyProfileExtra)
         }
     }
 
@@ -381,7 +671,7 @@ class FinanceViewModel(
         val message = if (existingGoal == null) "Savings goal created" else "Savings goal updated"
         runMutation(message) {
             repository.saveSavingsGoal(
-                userId = currentUserId,
+                userId = activeLedgerUid,
                 existingGoalId = existingGoal?.id,
                 name = name,
                 category = category,
@@ -389,7 +679,8 @@ class FinanceViewModel(
                 currentAmount = currentAmount,
                 targetAmount = targetAmount,
                 monthlyContribution = monthlyContribution,
-                sortOrder = order
+                sortOrder = order,
+                actorName = activeActorName
             )
         }
     }
@@ -402,13 +693,18 @@ class FinanceViewModel(
             "Withdrew $formatted from ${goal.name}"
         }
         runMutation(msg) {
-            repository.adjustSavingsGoalAmount(currentUserId, goal, deltaAmount)
+            repository.adjustSavingsGoalAmount(
+                userId = activeLedgerUid,
+                goal = goal,
+                deltaAmount = deltaAmount,
+                actorName = activeActorName
+            )
         }
     }
 
     fun deleteSavingsGoal(goalId: String) {
         runMutation("Savings goal removed") {
-            repository.deleteSavingsGoal(currentUserId, goalId)
+            repository.deleteSavingsGoal(activeLedgerUid, goalId)
         }
     }
 
@@ -421,13 +717,18 @@ class FinanceViewModel(
             "New month wiped and ready"
         }
         runMutation(msg) {
-            repository.archiveAndWipeMonth(currentUserId, summary, options)
+            repository.archiveAndWipeMonth(
+                userId = activeLedgerUid,
+                summary = summary,
+                options = options,
+                actorName = activeActorName
+            )
         }
     }
 
     fun deleteMonthlySnapshot(snapshotId: String) {
         runMutation("Snapshot removed from log") {
-            repository.deleteMonthlySnapshot(currentUserId, snapshotId)
+            repository.deleteMonthlySnapshot(activeLedgerUid, snapshotId)
         }
     }
 
@@ -453,26 +754,28 @@ class FinanceViewModel(
         }
         runMutation(msg) {
             repository.saveDailySpend(
-                userId = currentUserId,
+                userId = activeLedgerUid,
                 existingSpendId = existingSpend?.id,
                 amount = amount,
                 itemName = itemName,
                 importance = importance,
                 spendDate = spendDate,
-                deductFromDailySafe = deductFromDailySafe
+                deductFromDailySafe = deductFromDailySafe,
+                actorUid = currentUserId,
+                actorName = activeActorName
             )
         }
     }
 
     fun deleteDailySpend(spendId: String) {
         runMutation("Daily spend removed") {
-            repository.deleteDailySpend(currentUserId, spendId)
+            repository.deleteDailySpend(activeLedgerUid, spendId)
         }
     }
 
     fun resetToSpreadsheetBaseline() {
         runMutation("Spreadsheet defaults restored") {
-            repository.resetToSpreadsheetBaseline(currentUserId)
+            repository.resetToSpreadsheetBaseline(activeLedgerUid)
         }
     }
 

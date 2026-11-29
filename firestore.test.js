@@ -735,3 +735,211 @@ test("Authenticated user cannot read, list, update, or delete another user's fin
   );
 });
 
+// --- 10. Shared Household Partner Invite, Live Sync, Batch Writes & Unlink Revocation ---
+
+test("Partner invite code sharing grants real-time shared ledger access, preserves attribution, and revokes cleanly on unlink", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext("charlie_789").firestore();
+  const ts = new Date(Date.now() - 15000);
+  const inviteCode = "A7K9M2";
+
+  // Seed Alice's existing financial data (simulating wife's existing data on her phone)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("finance_profile").doc("main").set(validProfile(ALICE_UID, ts))
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_rent").set(validBill(ALICE_UID, ts))
+  );
+
+  // Before linking, Bob cannot read or write Alice's ledger
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("finance_profile").doc("main").get()
+  );
+
+  // Bob cannot add himself as a partner without a valid invite code
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("partners").doc(BOB_UID).set({
+      hostUid: ALICE_UID,
+      partnerUid: BOB_UID,
+      partnerName: "Andrew",
+      partnerEmail: "andrew@example.com",
+      hostName: "Emili",
+      inviteCode,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice creates a 6-character invite code and saves her HOST household_config
+  await assertSucceeds(
+    aliceDb.collection("household_invites").doc(inviteCode).set({
+      code: inviteCode,
+      hostUid: ALICE_UID,
+      hostName: "Emili",
+      hostEmail: "emili@example.com",
+      expiresAtMillis: Date.now() + 48 * 60 * 60 * 1000,
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("household_config").doc("main").set({
+      userId: ALICE_UID,
+      mode: "HOST",
+      activeHostUid: ALICE_UID,
+      hostName: "Emili",
+      displayName: "Emili",
+      activeInviteCode: inviteCode,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Anti-enumeration: nobody can list all household_invites
+  await assertFails(bobDb.collection("household_invites").get());
+
+  // Exact lookup by code succeeds for Bob
+  const inviteSnap = await assertSucceeds(bobDb.collection("household_invites").doc(inviteCode).get());
+  if (!inviteSnap.exists || inviteSnap.data().hostUid !== ALICE_UID) {
+    throw new Error("Expected invite code to resolve to Alice's UID");
+  }
+
+  // Bob atomically redeems the invite: creates partner doc, saves his PARTNER config, and deletes one-time invite
+  const joinTs = new Date(Date.now() - 8000);
+  const joinBatch = bobDb.batch();
+  joinBatch.set(
+    bobDb.collection("users").doc(ALICE_UID).collection("partners").doc(BOB_UID),
+    {
+      hostUid: ALICE_UID,
+      partnerUid: BOB_UID,
+      partnerName: "Andrew",
+      partnerEmail: "andrew@example.com",
+      hostName: "Emili",
+      inviteCode,
+      createdAt: joinTs,
+      updatedAt: joinTs,
+    }
+  );
+  joinBatch.set(
+    bobDb.collection("users").doc(BOB_UID).collection("household_config").doc("main"),
+    {
+      userId: BOB_UID,
+      mode: "PARTNER",
+      activeHostUid: ALICE_UID,
+      hostName: "Emili",
+      displayName: "Andrew",
+      activeInviteCode: "",
+      createdAt: joinTs,
+      updatedAt: joinTs,
+    }
+  );
+  joinBatch.delete(bobDb.collection("household_invites").doc(inviteCode));
+  await assertSucceeds(joinBatch.commit());
+
+  // Charlie still cannot read Alice's ledger or reuse the consumed invite code
+  await assertFails(
+    charlieDb.collection("users").doc(ALICE_UID).collection("finance_profile").doc("main").get()
+  );
+  await assertFails(
+    charlieDb.collection("users").doc(ALICE_UID).collection("partners").doc("charlie_789").set({
+      hostUid: ALICE_UID,
+      partnerUid: "charlie_789",
+      partnerName: "Charlie",
+      partnerEmail: "charlie@example.com",
+      hostName: "Emili",
+      inviteCode,
+      createdAt: joinTs,
+      updatedAt: joinTs,
+    })
+  );
+
+  // Bob can now read & update Alice's shared ledger with partner attribution across all collections!
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("finance_profile").doc("main").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("finance_profile").doc("main").update({
+      bankBalance: 2450.0,
+      updatedByName: "Andrew",
+      lastActionSummary: "Updated Bank balance to $2,450.00",
+      updatedAt: new Date(Date.now() - 4000),
+    })
+  );
+
+  // Bob toggles Alice's existing bill paid with attribution
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_rent").update({
+      paid: false,
+      updatedByName: "Andrew",
+      updatedAt: new Date(Date.now() - 3500),
+    })
+  );
+
+  // Bob logs a Daily Spend with loggedByUid and loggedByName on Alice's shared ledger
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("daily_spends").doc("spend_bob_1").set({
+      userId: ALICE_UID,
+      amount: 18.75,
+      itemName: "Coffee & Bagels",
+      importance: "IMPULSE",
+      spendDate: "2026-11-28",
+      deductFromDailySafe: true,
+      loggedByUid: BOB_UID,
+      loggedByName: "Andrew",
+      updatedByName: "Andrew",
+      createdAt: new Date(Date.now() - 3000),
+      updatedAt: new Date(Date.now() - 3000),
+    })
+  );
+
+  // Alice edits Bob's spend amount, preserving Bob's original loggedByUid while recording Alice as updatedByName
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("daily_spends").doc("spend_bob_1").update({
+      amount: 19.50,
+      updatedByName: "Emili",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Reject spoofing original loggedByUid on update
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("daily_spends").doc("spend_bob_1").update({
+      loggedByUid: ALICE_UID,
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // Bob can also perform multi-document batch updates (e.g. resetting multiple bills) on the shared ledger
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_2").set({
+      ...validBill(ALICE_UID, joinTs),
+      updatedByName: "Andrew",
+    })
+  );
+  const bobMultiBatch = bobDb.batch();
+  bobMultiBatch.update(
+    bobDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_rent"),
+    { paid: true, updatedByName: "Andrew", updatedAt: new Date(Date.now() - 1000) }
+  );
+  bobMultiBatch.update(
+    bobDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_2"),
+    { paid: false, updatedByName: "Andrew", updatedAt: new Date(Date.now() - 1000) }
+  );
+  await assertSucceeds(bobMultiBatch.commit());
+
+  // Unlink revocation: Alice removes Bob from partners -> Bob immediately loses access while Alice keeps all data
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("partners").doc(BOB_UID).delete()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("finance_profile").doc("main").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("daily_spends").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("finance_profile").doc("main").get()
+  );
+});
+
+

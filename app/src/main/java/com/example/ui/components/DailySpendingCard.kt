@@ -538,10 +538,14 @@ fun DailySpendRowItem(
                             containerColor = container,
                             contentColor = accent
                         )
+                        val safeModeLabel = if (spend.deductFromDailySafe) "Deducted" else "Tracked only"
+                        val authorSuffix = spend.displayAuthorName.takeIf { it.isNotBlank() }
                         Text(
-                            text = if (spend.deductFromDailySafe) "Deducted" else "Tracked only",
+                            text = if (authorSuffix != null) "$safeModeLabel • $authorSuffix" else safeModeLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = InkTertiary
+                            color = InkTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

@@ -110,6 +110,8 @@ import com.example.ui.screens.EditCurrentCalcSheet
 import com.example.ui.screens.EditExtraIncomeSheet
 import com.example.ui.screens.EditPayStreamSheet
 import com.example.ui.screens.EditSavingsGoalSheet
+import com.example.ui.screens.HouseholdSyncSheet
+import com.example.ui.screens.HouseholdSyncTab
 import com.example.ui.screens.IncomePlanScreen
 import com.example.ui.screens.LogDailySpendSheet
 import com.example.ui.screens.LogDebtPaymentDialog
@@ -318,7 +320,12 @@ private fun AuthenticatedLedgerShell(
                 }
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(databaseId)
-                FinanceViewModel(FinanceRepository(db), currentUserId)
+                FinanceViewModel(
+                    repository = FinanceRepository(db),
+                    currentUserId = currentUserId,
+                    defaultUserDisplayName = userDisplayName.orEmpty(),
+                    userEmail = userEmail.orEmpty()
+                )
             }
         }
     )
@@ -326,6 +333,7 @@ private fun AuthenticatedLedgerShell(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val billFilter by viewModel.billFilter.collectAsStateWithLifecycle()
     val billSort by viewModel.billSort.collectAsStateWithLifecycle()
+    val isSyncActionRunning by viewModel.isSyncActionRunning.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
@@ -380,6 +388,8 @@ private fun AuthenticatedLedgerShell(
     var showLogDailySpend by remember { mutableStateOf(false) }
     var editingDailySpend by remember { mutableStateOf<DailySpend?>(null) }
     var showDailySpendHistory by remember { mutableStateOf(false) }
+    var showHouseholdSyncSheet by remember { mutableStateOf(false) }
+    var householdSyncInitialTab by remember { mutableStateOf(HouseholdSyncTab.SHARE_MY_LEDGER) }
     var showResetBaselineDialog by remember { mutableStateOf(false) }
 
     GeminiAuraBackground(
@@ -537,7 +547,11 @@ private fun AuthenticatedLedgerShell(
                                                 editingDailySpend = spend
                                                 showLogDailySpend = true
                                             },
-                                            onOpenDailySpendHistory = { showDailySpendHistory = true }
+                                            onOpenDailySpendHistory = { showDailySpendHistory = true },
+                                            onOpenHouseholdSync = {
+                                                householdSyncInitialTab = HouseholdSyncTab.SHARE_MY_LEDGER
+                                                showHouseholdSyncSheet = true
+                                            }
                                         )
 
                                         LedgerTab.BILLS -> BillsScreen(
@@ -653,6 +667,10 @@ private fun AuthenticatedLedgerShell(
                                                     credentialManager = credentialManager,
                                                     scope = scope
                                                 )
+                                            },
+                                            onOpenHouseholdSync = { tab ->
+                                                householdSyncInitialTab = tab
+                                                showHouseholdSyncSheet = true
                                             }
                                         )
                                     }
@@ -1007,6 +1025,38 @@ private fun AuthenticatedLedgerShell(
                                                 showDailySpendHistory = false
                                                 editingDailySpend = spend
                                                 showLogDailySpend = true
+                                            }
+                                        )
+                                    }
+
+                                    if (showHouseholdSyncSheet) {
+                                        HouseholdSyncSheet(
+                                            syncStatus = summary.householdSync,
+                                            initialTab = householdSyncInitialTab,
+                                            isBusy = isSyncActionRunning,
+                                            onDismiss = { showHouseholdSyncSheet = false },
+                                            onGenerateCode = { hostName ->
+                                                viewModel.generatePartnerInviteCode(customHostName = hostName)
+                                            },
+                                            onRevokeCode = {
+                                                viewModel.revokePartnerInviteCode()
+                                            },
+                                            onJoinWithCode = { code, myName, onErr ->
+                                                viewModel.joinHouseholdWithCode(
+                                                    rawCode = code,
+                                                    partnerDisplayName = myName,
+                                                    onSuccess = { showHouseholdSyncSheet = false },
+                                                    onError = onErr
+                                                )
+                                            },
+                                            onUnlinkPartner = { uidToRemove ->
+                                                viewModel.unlinkPartner(uidToRemove)
+                                                if (uidToRemove == currentUserId) {
+                                                    showHouseholdSyncSheet = false
+                                                }
+                                            },
+                                            onSaveDisplayName = { newName ->
+                                                viewModel.updateMyHouseholdDisplayName(newName)
                                             }
                                         )
                                     }

@@ -102,6 +102,7 @@ fun IncomePlanScreen(
     onConvertLegacyExtra: () -> Unit,
     onRequestResetBaseline: () -> Unit,
     onSignOut: () -> Unit,
+    onOpenHouseholdSync: (HouseholdSyncTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberHapticPerformer()
@@ -478,6 +479,15 @@ fun IncomePlanScreen(
                     )
                 }
             }
+        }
+
+        // Household Partner Sync Card
+        item(key = "household_partner_sync_card") {
+            HouseholdSyncAccountCard(
+                syncStatus = summary.householdSync,
+                onOpenShareTab = { onOpenHouseholdSync(HouseholdSyncTab.SHARE_MY_LEDGER) },
+                onOpenJoinTab = { onOpenHouseholdSync(HouseholdSyncTab.JOIN_WITH_CODE) }
+            )
         }
 
         // Optional Biometric App Security Card

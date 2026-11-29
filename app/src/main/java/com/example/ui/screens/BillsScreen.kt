@@ -468,8 +468,17 @@ private fun BillRowCard(
                     color = if (bill.paid) InkSecondary else InkPrimary
                 )
                 Spacer(modifier = Modifier.height(3.dp))
+                val paidPillLabel = if (bill.paid) {
+                    if (bill.updatedByName.isNotBlank()) {
+                        "${stringResource(R.string.bills_paid_badge)} • ${bill.updatedByName}"
+                    } else {
+                        stringResource(R.string.bills_paid_badge)
+                    }
+                } else {
+                    stringResource(R.string.bills_togo_badge)
+                }
                 StatusPill(
-                    text = if (bill.paid) stringResource(R.string.bills_paid_badge) else stringResource(R.string.bills_togo_badge),
+                    text = paidPillLabel,
                     containerColor = if (bill.paid) SurplusEmeraldContainer else ToGoAmberContainer,
                     contentColor = if (bill.paid) SurplusEmerald else ToGoAmber
                 )

@@ -149,6 +149,13 @@
     <string name="biometric_prompt_disable_subtitle">Verify your identity to turn off biometric protection</string>
     <string name="biometric_cancelled_hint">Authentication cancelled. Tap below whenever you are ready to unlock.</string>
 
+    <!-- Household Partner Sync -->
+    <string name="household_sync_title">Household Partner Sync</string>
+    <string name="household_sync_banner_solo_title">Sync With Partner</string>
+    <string name="household_sync_banner_solo_subtitle">Link phones with a 6-character code so every update syncs live</string>
+    <string name="household_sync_invite_cta">Share My Ledger</string>
+    <string name="household_sync_join_cta">Enter Partner Code</string>
+
     <!-- Common Actions -->
     <string name="action_save">Save</string>
     <string name="action_cancel">Cancel</string>

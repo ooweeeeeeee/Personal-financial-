@@ -222,6 +222,104 @@ data class HubReminder(
     val bill: MonthlyBill? = null
 )
 
+enum class HouseholdSyncMode {
+    SOLO,
+    HOST,
+    PARTNER;
+
+    companion object {
+        fun fromRaw(raw: String): HouseholdSyncMode =
+            entries.firstOrNull { it.name == raw } ?: SOLO
+    }
+}
+
+fun normalizeInviteCode(raw: String): String =
+    raw.uppercase(Locale.US)
+        .filter { it.isLetterOrDigit() }
+        .take(6)
+
+fun formatInviteCodeDisplay(code: String): String {
+    val clean = normalizeInviteCode(code)
+    return if (clean.length == 6) "${clean.substring(0, 3)}-${clean.substring(3, 6)}" else clean
+}
+
+@Keep
+@IgnoreExtraProperties
+data class HouseholdInvite(
+    val code: String = "",
+    val hostUid: String = "",
+    val hostName: String = "",
+    val hostEmail: String = "",
+    val expiresAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMillis in 1L..nowMillis
+}
+
+@Keep
+@IgnoreExtraProperties
+data class HouseholdPartner(
+    @DocumentId val id: String = "",
+    val hostUid: String = "",
+    val partnerUid: String = "",
+    val partnerName: String = "",
+    val partnerEmail: String = "",
+    val hostName: String = "",
+    val inviteCode: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class HouseholdConfig(
+    @DocumentId val id: String = "main",
+    val userId: String = "",
+    val mode: String = HouseholdSyncMode.SOLO.name,
+    val activeHostUid: String = "",
+    val hostName: String = "",
+    val displayName: String = "",
+    val activeInviteCode: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val resolvedMode: HouseholdSyncMode
+        get() = HouseholdSyncMode.fromRaw(mode)
+}
+
+data class HouseholdSyncStatus(
+    val myUid: String = "",
+    val activeLedgerUid: String = "",
+    val mode: HouseholdSyncMode = HouseholdSyncMode.SOLO,
+    val myDisplayName: String = "",
+    val hostName: String = "",
+    val activeInviteCode: String = "",
+    val partners: List<HouseholdPartner> = emptyList()
+) {
+    val isPartnerGuest: Boolean
+        get() = mode == HouseholdSyncMode.PARTNER && activeLedgerUid.isNotBlank() && activeLedgerUid != myUid
+
+    val isSharedActive: Boolean
+        get() = isPartnerGuest || partners.isNotEmpty()
+
+    val connectedWithSummary: String
+        get() = when {
+            isPartnerGuest -> hostName.ifBlank { "Partner" }
+            partners.isNotEmpty() -> partners.joinToString(", ") { it.partnerName.ifBlank { "Partner" } }
+            else -> ""
+        }
+}
+
+data class LatestLedgerActivity(
+    val actorName: String,
+    val actionLabel: String,
+    val timestampMillis: Long
+) {
+    val formattedSummary: String
+        get() = if (actionLabel.isNotBlank()) "$actorName • $actionLabel" else "Updated by $actorName"
+}
+
 @Keep
 @IgnoreExtraProperties
 data class FinanceProfile(
@@ -236,6 +334,8 @@ data class FinanceProfile(
     val dailyPayFeesTotal: Double = 0.0,
     val dailyPayTransferCount: Long = 0L,
     val dailyPayDefaultFee: Double = 3.49,
+    val updatedByName: String = "",
+    val lastActionSummary: String = "",
     val seeded: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -258,6 +358,7 @@ data class PayStream(
     val personName: String = "",
     val payAmount: Double = 0.0,
     val frequency: String = PayFrequency.BI_WEEKLY.name,
+    val updatedByName: String = "",
     val sortOrder: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -286,6 +387,7 @@ data class MonthlyBill(
     val apr: Double = 0.0,
     val autoUpdateDebt: Boolean = false,
     val lastAutoUpdatedCycle: String = "",
+    val updatedByName: String = "",
     val sortOrder: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -312,6 +414,7 @@ data class ExtraIncomeItem(
     val title: String = "",
     val amount: Double = 0.0,
     val sourceNote: String = "",
+    val updatedByName: String = "",
     val sortOrder: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -328,6 +431,7 @@ data class SavingsGoal(
     val currentAmount: Double = 0.0,
     val targetAmount: Double = 0.0,
     val monthlyContribution: Double = 0.0,
+    val updatedByName: String = "",
     val sortOrder: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -381,6 +485,7 @@ data class MonthlySnapshot(
     val note: String = "",
     val billsSummary: String = "",
     val extraIncomeSummary: String = "",
+    val updatedByName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -395,11 +500,17 @@ data class DailySpend(
     val importance: String = SpendImportance.NECESSITY.name,
     val spendDate: String = currentDateKey(),
     val deductFromDailySafe: Boolean = true,
+    val loggedByUid: String = "",
+    val loggedByName: String = "",
+    val updatedByName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val resolvedImportance: SpendImportance
         get() = SpendImportance.fromRaw(importance)
+
+    val displayAuthorName: String
+        get() = loggedByName.ifBlank { updatedByName }
 }
 
 data class FinanceSummary(
@@ -409,8 +520,62 @@ data class FinanceSummary(
     val extraIncomes: List<ExtraIncomeItem> = emptyList(),
     val savingsGoals: List<SavingsGoal> = emptyList(),
     val monthlySnapshots: List<MonthlySnapshot> = emptyList(),
-    val dailySpends: List<DailySpend> = emptyList()
+    val dailySpends: List<DailySpend> = emptyList(),
+    val householdSync: HouseholdSyncStatus = HouseholdSyncStatus()
 ) {
+    val latestActivity: LatestLedgerActivity? = run {
+        val candidates = mutableListOf<LatestLedgerActivity>()
+        val profileTs = profile.updatedAt?.toDate()?.time ?: 0L
+        if (profile.updatedByName.isNotBlank() && profileTs > 0L) {
+            candidates.add(
+                LatestLedgerActivity(
+                    actorName = profile.updatedByName,
+                    actionLabel = profile.lastActionSummary.ifBlank { "Updated balances" },
+                    timestampMillis = profileTs
+                )
+            )
+        }
+        dailySpends.forEach { spend ->
+            val ts = (spend.updatedAt ?: spend.createdAt)?.toDate()?.time ?: 0L
+            val author = spend.updatedByName.ifBlank { spend.loggedByName }
+            if (author.isNotBlank() && ts > 0L) {
+                val amt = String.format(Locale.US, "$%,.2f", spend.amount)
+                candidates.add(
+                    LatestLedgerActivity(
+                        actorName = author,
+                        actionLabel = "Logged ${spend.itemName} ($amt)",
+                        timestampMillis = ts
+                    )
+                )
+            }
+        }
+        bills.forEach { bill ->
+            val ts = bill.updatedAt?.toDate()?.time ?: 0L
+            if (bill.updatedByName.isNotBlank() && ts > 0L) {
+                val action = if (bill.paid) "Marked ${bill.name} Paid" else "Updated ${bill.name}"
+                candidates.add(
+                    LatestLedgerActivity(
+                        actorName = bill.updatedByName,
+                        actionLabel = action,
+                        timestampMillis = ts
+                    )
+                )
+            }
+        }
+        savingsGoals.forEach { goal ->
+            val ts = goal.updatedAt?.toDate()?.time ?: 0L
+            if (goal.updatedByName.isNotBlank() && ts > 0L) {
+                candidates.add(
+                    LatestLedgerActivity(
+                        actorName = goal.updatedByName,
+                        actionLabel = "Updated ${goal.name}",
+                        timestampMillis = ts
+                    )
+                )
+            }
+        }
+        candidates.maxByOrNull { it.timestampMillis }
+    }
     val combinedMonthlyIncome: Double = payStreams.sumOf { it.monthlyTotal }
     val hasItemizedExtraIncome: Boolean = extraIncomes.isNotEmpty()
     val monthlyExtra: Double = if (extraIncomes.isNotEmpty()) {

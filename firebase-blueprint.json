@@ -45,6 +45,14 @@
           "type": "number",
           "description": "Optional user-configurable default DailyPay transfer fee in USD (defaults to 3.49)."
         },
+        "updatedByName": {
+          "type": "string",
+          "description": "Optional display name of the household member who last updated the profile (0-60 chars)."
+        },
+        "lastActionSummary": {
+          "type": "string",
+          "description": "Optional concise summary of the latest profile update (0-120 chars)."
+        },
         "seeded": {
           "type": "boolean",
           "description": "Indicates whether initial baseline spreadsheet data has been initialized."
@@ -93,6 +101,10 @@
           "enum": ["WEEKLY", "BI_WEEKLY", "SEMI_MONTHLY", "MONTHLY"],
           "description": "Pay frequency determining monthly and yearly multipliers."
         },
+        "updatedByName": {
+          "type": "string",
+          "description": "Optional display name of the household member who last updated this pay stream (0-60 chars)."
+        },
         "sortOrder": {
           "type": "integer",
           "description": "Display ordering index."
@@ -138,6 +150,10 @@
         "sourceNote": {
           "type": "string",
           "description": "Optional note describing where this extra income comes from (0-120 chars)."
+        },
+        "updatedByName": {
+          "type": "string",
+          "description": "Optional display name of the household member who last updated this item (0-60 chars)."
         },
         "sortOrder": {
           "type": "integer",
@@ -210,6 +226,10 @@
           "type": "string",
           "description": "Optional yyyy-MM billing cycle key tracking the last month auto-update was applied to avoid double deduction."
         },
+        "updatedByName": {
+          "type": "string",
+          "description": "Optional display name of the household member who last updated or paid this bill (0-60 chars)."
+        },
         "sortOrder": {
           "type": "integer",
           "description": "Display ordering index."
@@ -271,6 +291,10 @@
         "monthlyContribution": {
           "type": "number",
           "description": "Planned monthly contribution in USD for payoff/goal ETA estimation."
+        },
+        "updatedByName": {
+          "type": "string",
+          "description": "Optional display name of the household member who last updated this goal (0-60 chars)."
         },
         "sortOrder": {
           "type": "integer",
@@ -389,6 +413,10 @@
           "type": "string",
           "description": "Concise recap of extra income sources (0-600 chars)."
         },
+        "updatedByName": {
+          "type": "string",
+          "description": "Optional display name of the household member who archived this snapshot (0-60 chars)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -456,6 +484,18 @@
           "type": "boolean",
           "description": "Whether this purchase is deducted from that day's Daily Safe Spend budget."
         },
+        "loggedByUid": {
+          "type": "string",
+          "description": "Optional Firebase Auth UID of the household partner who logged this spend."
+        },
+        "loggedByName": {
+          "type": "string",
+          "description": "Optional display name of the household partner who logged this spend (0-60 chars)."
+        },
+        "updatedByName": {
+          "type": "string",
+          "description": "Optional display name of the household partner who last edited this spend (0-60 chars)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -477,16 +517,171 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "HouseholdInvite": {
+      "title": "HouseholdInvite",
+      "description": "One-time 6-character household invite code allowing a partner to link to the host's existing financial ledger.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "6-character uppercase alphanumeric invite code."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the ledger owner sharing their workspace."
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display name of the ledger host (1-60 chars)."
+        },
+        "hostEmail": {
+          "type": "string",
+          "description": "Email address of the ledger host (0-120 chars)."
+        },
+        "expiresAtMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the invite code expires."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "code",
+        "hostUid",
+        "hostName",
+        "hostEmail",
+        "expiresAtMillis",
+        "createdAt"
+      ]
+    },
+    "HouseholdPartner": {
+      "title": "HouseholdPartner",
+      "description": "Authorized partner membership record granting real-time read/write access to the host's financial ledger.",
+      "type": "object",
+      "properties": {
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the ledger host."
+        },
+        "partnerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the linked partner."
+        },
+        "partnerName": {
+          "type": "string",
+          "description": "Display name of the linked partner (1-60 chars)."
+        },
+        "partnerEmail": {
+          "type": "string",
+          "description": "Email address of the linked partner (0-120 chars)."
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display name of the ledger host (1-60 chars)."
+        },
+        "inviteCode": {
+          "type": "string",
+          "description": "6-character invite code redeemed when linking."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Link creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "hostUid",
+        "partnerUid",
+        "partnerName",
+        "partnerEmail",
+        "hostName",
+        "inviteCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HouseholdConfig": {
+      "title": "HouseholdConfig",
+      "description": "User-private household sync settings tracking whether the user hosts a shared ledger, is linked to a partner's ledger, or operates solo.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-in user."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["SOLO", "HOST", "PARTNER"],
+          "description": "Sync role: SOLO, HOST (sharing own ledger), or PARTNER (connected to spouse's ledger)."
+        },
+        "activeHostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the active financial ledger being read and written."
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display name of the active ledger host (0-60 chars)."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Signed-in user's preferred household display name shown on logged spends and updates (1-60 chars)."
+        },
+        "activeInviteCode": {
+          "type": "string",
+          "description": "Active 6-character invite code if currently hosting an open invite, or empty string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "mode",
+        "activeHostUid",
+        "hostName",
+        "displayName",
+        "activeInviteCode",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/household_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/HouseholdInvite" },
+      "description": "Stores short-lived 6-character invite codes for linking a spouse/partner to an existing ledger."
+    },
+    "/users/{userId}/household_config/{configId}": {
+      "schema": { "$ref": "#/entities/HouseholdConfig" },
+      "description": "Stores the signed-in user's household sync configuration and active ledger pointer (document ID: main)."
+    },
+    "/users/{userId}/partners/{partnerUid}": {
+      "schema": { "$ref": "#/entities/HouseholdPartner" },
+      "description": "Stores authorized household partners who have live read/write access to this user's ledger."
+    },
     "/users/{userId}/finance_profile/{profileId}": {
       "schema": { "$ref": "#/entities/FinanceProfile" },
-      "description": "Stores the user's live cash-flow Current Calc balances and DailyPay settings (document ID: main)."
+      "description": "Stores the household's live cash-flow Current Calc balances and DailyPay settings (document ID: main)."
     },
     "/users/{userId}/pay_streams/{streamId}": {
       "schema": { "$ref": "#/entities/PayStream" },
-      "description": "Stores the user's recurring household pay streams."
+      "description": "Stores recurring household pay streams."
     },
     "/users/{userId}/extra_incomes/{itemId}": {
       "schema": { "$ref": "#/entities/ExtraIncomeItem" },
@@ -494,11 +689,11 @@
     },
     "/users/{userId}/bills/{billId}": {
       "schema": { "$ref": "#/entities/MonthlyBill" },
-      "description": "Stores the user's monthly bills, paid statuses, and soft/hard debt balances."
+      "description": "Stores monthly bills, paid statuses, and soft/hard debt balances."
     },
     "/users/{userId}/savings_goals/{goalId}": {
       "schema": { "$ref": "#/entities/SavingsGoal" },
-      "description": "Stores the user's savings goals and sinking fund buckets."
+      "description": "Stores savings goals and sinking fund buckets."
     },
     "/users/{userId}/monthly_snapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/MonthlySnapshot" },
@@ -506,7 +701,7 @@
     },
     "/users/{userId}/daily_spends/{spendId}": {
       "schema": { "$ref": "#/entities/DailySpend" },
-      "description": "Stores daily spending entries with amount, description, importance (Necessity or Impulse), and Daily Safe Spend deduction flag."
+      "description": "Stores daily spending entries with amount, description, importance, partner attribution, and Daily Safe Spend deduction flag."
     }
   }
 }

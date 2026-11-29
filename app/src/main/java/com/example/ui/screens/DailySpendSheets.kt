@@ -698,6 +698,24 @@ fun DailySpendHistorySheet(
                             }
                         }
                     }
+
+                    val byAuthor = remember(spends) {
+                        spends
+                            .filter { it.displayAuthorName.isNotBlank() }
+                            .groupBy { it.displayAuthorName }
+                            .mapValues { (_, list) -> list.sumOf { it.amount } }
+                            .entries
+                            .sortedByDescending { it.value }
+                    }
+                    if (byAuthor.isNotEmpty()) {
+                        Text(
+                            text = "By partner: " + byAuthor.joinToString(" • ") { (name, amt) ->
+                                "$name ${formatCurrency(amt)}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSecondary
+                        )
+                    }
                 }
             }
 

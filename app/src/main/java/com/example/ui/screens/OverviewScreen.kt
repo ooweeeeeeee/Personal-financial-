@@ -147,6 +147,7 @@ fun OverviewScreen(
     onLogDailySpend: () -> Unit,
     onEditDailySpend: (DailySpend) -> Unit,
     onOpenDailySpendHistory: () -> Unit,
+    onOpenHouseholdSync: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberHapticPerformer()
@@ -228,6 +229,15 @@ fun OverviewScreen(
                     contentColor = if (summary.unpaidCount == 0) SurplusEmerald else reactiveAccent
                 )
             }
+        }
+
+        // 1a. Live Household Partner Sync Banner (Invite / Link / Live Partner Activity)
+        item(key = "hub_household_sync") {
+            HouseholdSyncBannerTile(
+                syncStatus = summary.householdSync,
+                latestActivity = summary.latestActivity,
+                onClick = onOpenHouseholdSync
+            )
         }
 
         // 1b. Quick Monthly Log & New Month Wipe Action Bar

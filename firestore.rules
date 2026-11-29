@@ -17,8 +17,22 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isPartner(userId) {
+      return isSignedIn() &&
+             request.auth.uid != userId &&
+             exists(/databases/$(database)/documents/users/$(userId)/partners/$(request.auth.uid));
+    }
+
+    function canAccessLedger(userId) {
+      return isOwner(userId) || isPartner(userId);
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z2-9]{6}$');
     }
 
     function incoming() {
@@ -41,6 +55,71 @@ service cloud.firestore {
       return val is timestamp && val <= request.time;
     }
 
+    function isValidOptionalActorName(data, field) {
+      return !(field in data) || (data[field] is string && data[field].size() <= 60);
+    }
+
+    function isValidOptionalActorUid(data, field) {
+      return !(field in data) || (data[field] is string && data[field].size() <= 128);
+    }
+
+    // --- Household Sharing Validation Helpers ---
+    function isValidHouseholdInvite(data, inviteCode) {
+      return data.keys().hasAll([
+               'code', 'hostUid', 'hostName', 'hostEmail', 'expiresAtMillis', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'code', 'hostUid', 'hostName', 'hostEmail', 'expiresAtMillis', 'createdAt'
+             ]) &&
+             data.code is string && data.code == inviteCode && isValidInviteCode(data.code) &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60 &&
+             data.hostEmail is string && data.hostEmail.size() <= 120 &&
+             data.expiresAtMillis is int && data.expiresAtMillis > request.time.toMillis() &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidHouseholdPartner(data, userId, partnerUid) {
+      return data.keys().hasAll([
+               'hostUid', 'partnerUid', 'partnerName', 'partnerEmail',
+               'hostName', 'inviteCode', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'hostUid', 'partnerUid', 'partnerName', 'partnerEmail',
+               'hostName', 'inviteCode', 'createdAt', 'updatedAt'
+             ]) &&
+             data.hostUid is string && data.hostUid == userId && data.hostUid.size() <= 128 &&
+             data.partnerUid is string && data.partnerUid == partnerUid && data.partnerUid.size() <= 128 &&
+             data.partnerName is string && data.partnerName.size() >= 1 && data.partnerName.size() <= 60 &&
+             data.partnerEmail is string && data.partnerEmail.size() <= 120 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60 &&
+             isValidInviteCode(data.inviteCode) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidHouseholdConfig(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'mode', 'activeHostUid', 'hostName',
+               'displayName', 'activeInviteCode', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'mode', 'activeHostUid', 'hostName',
+               'displayName', 'activeInviteCode', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.mode is string && data.mode in ['SOLO', 'HOST', 'PARTNER'] &&
+             data.activeHostUid is string && data.activeHostUid.size() >= 1 && data.activeHostUid.size() <= 128 &&
+             ((data.mode in ['SOLO', 'HOST'] && data.activeHostUid == userId) ||
+              (data.mode == 'PARTNER' && data.activeHostUid != userId)) &&
+             data.hostName is string && data.hostName.size() <= 60 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.activeInviteCode is string &&
+             (data.activeInviteCode == '' || isValidInviteCode(data.activeInviteCode)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // --- Entity Validation Helpers (Anti-Update-Gap) ---
     function isValidFinanceProfile(data, userId) {
       return data.keys().hasAll([
@@ -51,6 +130,7 @@ service cloud.firestore {
                'userId', 'bankBalance', 'expectedInflow', 'monthlyExtra',
                'monthlyExtraDescription', 'calcExtra',
                'dailyPayAdvanceTotal', 'dailyPayFeesTotal', 'dailyPayTransferCount', 'dailyPayDefaultFee',
+               'updatedByName', 'lastActionSummary',
                'seeded', 'createdAt', 'updatedAt'
              ]) &&
              data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
@@ -63,6 +143,8 @@ service cloud.firestore {
              (!('dailyPayFeesTotal' in data) || isValidAmount(data.dailyPayFeesTotal)) &&
              (!('dailyPayTransferCount' in data) || (data.dailyPayTransferCount is int && data.dailyPayTransferCount >= 0 && data.dailyPayTransferCount <= 1000)) &&
              (!('dailyPayDefaultFee' in data) || (data.dailyPayDefaultFee is number && data.dailyPayDefaultFee >= 0 && data.dailyPayDefaultFee <= 10000)) &&
+             isValidOptionalActorName(data, 'updatedByName') &&
+             (!('lastActionSummary' in data) || (data.lastActionSummary is string && data.lastActionSummary.size() <= 120)) &&
              data.seeded is bool &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -75,6 +157,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'userId', 'personName', 'payAmount', 'frequency',
+               'updatedByName',
                'sortOrder', 'createdAt', 'updatedAt'
              ]) &&
              data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
@@ -82,6 +165,7 @@ service cloud.firestore {
              isValidAmount(data.payAmount) &&
              data.frequency is string &&
              data.frequency in ['WEEKLY', 'BI_WEEKLY', 'SEMI_MONTHLY', 'MONTHLY'] &&
+             isValidOptionalActorName(data, 'updatedByName') &&
              data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -94,12 +178,14 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'userId', 'title', 'amount', 'sourceNote',
+               'updatedByName',
                'sortOrder', 'createdAt', 'updatedAt'
              ]) &&
              data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
              isValidAmount(data.amount) &&
              data.sourceNote is string && data.sourceNote.size() <= 120 &&
+             isValidOptionalActorName(data, 'updatedByName') &&
              data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -113,7 +199,8 @@ service cloud.firestore {
              data.keys().hasOnly([
                'userId', 'name', 'amount', 'dueDay', 'paid',
                'debtBalance', 'debtType', 'apr', 'autoUpdateDebt',
-               'lastAutoUpdatedCycle', 'sortOrder', 'createdAt', 'updatedAt'
+               'lastAutoUpdatedCycle', 'updatedByName',
+               'sortOrder', 'createdAt', 'updatedAt'
              ]) &&
              data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
@@ -126,6 +213,7 @@ service cloud.firestore {
              (!('apr' in data) || (data.apr is number && data.apr >= 0 && data.apr <= 100)) &&
              (!('autoUpdateDebt' in data) || data.autoUpdateDebt is bool) &&
              (!('lastAutoUpdatedCycle' in data) || (data.lastAutoUpdatedCycle is string && data.lastAutoUpdatedCycle.size() <= 16)) &&
+             isValidOptionalActorName(data, 'updatedByName') &&
              data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -140,6 +228,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'userId', 'name', 'category', 'note',
                'currentAmount', 'targetAmount', 'monthlyContribution',
+               'updatedByName',
                'sortOrder', 'createdAt', 'updatedAt'
              ]) &&
              data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
@@ -150,6 +239,7 @@ service cloud.firestore {
              isValidAmount(data.currentAmount) &&
              isValidAmount(data.targetAmount) &&
              isValidAmount(data.monthlyContribution) &&
+             isValidOptionalActorName(data, 'updatedByName') &&
              data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -169,7 +259,7 @@ service cloud.firestore {
                'bankBalance', 'expectedInflow', 'calcExtra', 'dailyPayDeduction', 'leftForMonth',
                'combinedIncome', 'extraIncomeTotal', 'totalBills', 'billsPaidTotal', 'billsToGoTotal',
                'paidBillCount', 'totalBillCount', 'monthlyNetDiff', 'totalDebt', 'totalSavings',
-               'note', 'billsSummary', 'extraIncomeSummary',
+               'note', 'billsSummary', 'extraIncomeSummary', 'updatedByName',
                'createdAt', 'updatedAt'
              ]) &&
              data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
@@ -193,6 +283,7 @@ service cloud.firestore {
              data.note is string && data.note.size() <= 200 &&
              data.billsSummary is string && data.billsSummary.size() <= 1500 &&
              data.extraIncomeSummary is string && data.extraIncomeSummary.size() <= 600 &&
+             isValidOptionalActorName(data, 'updatedByName') &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -204,7 +295,9 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'userId', 'amount', 'itemName', 'importance',
-               'spendDate', 'deductFromDailySafe', 'createdAt', 'updatedAt'
+               'spendDate', 'deductFromDailySafe',
+               'loggedByUid', 'loggedByName', 'updatedByName',
+               'createdAt', 'updatedAt'
              ]) &&
              data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
              data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
@@ -213,22 +306,98 @@ service cloud.firestore {
              data.importance in ['NECESSITY', 'IMPULSE'] &&
              data.spendDate is string && data.spendDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
              data.deductFromDailySafe is bool &&
+             isValidOptionalActorUid(data, 'loggedByUid') &&
+             isValidOptionalActorName(data, 'loggedByName') &&
+             isValidOptionalActorName(data, 'updatedByName') &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
-    // --- User-Scoped Financial Collections ---
+    // --- Top-Level One-Time Household Invite Codes (Exact-Match Lookup Only) ---
+    match /household_invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       incoming().hostUid == request.auth.uid &&
+                       isValidHouseholdInvite(incoming(), inviteCode);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       (
+                         existing().hostUid == request.auth.uid ||
+                         exists(/databases/$(database)/documents/users/$(existing().hostUid)/partners/$(request.auth.uid)) ||
+                         existsAfter(/databases/$(database)/documents/users/$(existing().hostUid)/partners/$(request.auth.uid))
+                       );
+    }
+
+    // --- User-Scoped Financial & Household Collections ---
     match /users/{userId} {
-      // Finance Profile (docId: main)
-      match /finance_profile/{profileId} {
-        allow get: if isOwner(userId) && isValidId(profileId);
+      // Personal Household Sync Configuration (strictly owned by userId)
+      match /household_config/{configId} {
+        allow get: if isOwner(userId) && configId == 'main';
         allow list: if isOwner(userId);
 
         allow create: if isOwner(userId) &&
+                         configId == 'main' &&
+                         isValidHouseholdConfig(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         configId == 'main' &&
+                         isValidHouseholdConfig(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'mode', 'activeHostUid', 'hostName',
+                           'displayName', 'activeInviteCode', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && configId == 'main';
+      }
+
+      // Authorized Household Partners linked to this host's ledger
+      match /partners/{partnerUid} {
+        allow get: if (isOwner(userId) || (isSignedIn() && request.auth.uid == partnerUid)) &&
+                      isValidId(partnerUid);
+        allow list: if canAccessLedger(userId);
+
+        allow create: if isSignedIn() &&
+                         request.auth.uid == partnerUid &&
+                         request.auth.uid != userId &&
+                         isValidId(partnerUid) &&
+                         isValidHouseholdPartner(incoming(), userId, partnerUid) &&
+                         exists(/databases/$(database)/documents/household_invites/$(incoming().inviteCode)) &&
+                         get(/databases/$(database)/documents/household_invites/$(incoming().inviteCode)).data.hostUid == userId &&
+                         get(/databases/$(database)/documents/household_invites/$(incoming().inviteCode)).data.expiresAtMillis > request.time.toMillis();
+
+        allow update: if (isOwner(userId) || (isSignedIn() && request.auth.uid == partnerUid)) &&
+                         isValidId(partnerUid) &&
+                         isValidHouseholdPartner(incoming(), userId, partnerUid) &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().partnerUid == existing().partnerUid &&
+                         incoming().inviteCode == existing().inviteCode &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'partnerName', 'partnerEmail', 'hostName', 'updatedAt'
+                         ]);
+
+        allow delete: if (isOwner(userId) || (isSignedIn() && request.auth.uid == partnerUid)) &&
+                         isValidId(partnerUid);
+      }
+
+      // Finance Profile (docId: main)
+      match /finance_profile/{profileId} {
+        allow get: if canAccessLedger(userId) && isValidId(profileId);
+        allow list: if canAccessLedger(userId);
+
+        allow create: if canAccessLedger(userId) &&
                          isValidId(profileId) &&
                          isValidFinanceProfile(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessLedger(userId) &&
                          isValidId(profileId) &&
                          isValidFinanceProfile(incoming(), userId) &&
                          incoming().userId == existing().userId &&
@@ -237,64 +406,65 @@ service cloud.firestore {
                            'bankBalance', 'expectedInflow', 'monthlyExtra',
                            'monthlyExtraDescription', 'calcExtra',
                            'dailyPayAdvanceTotal', 'dailyPayFeesTotal', 'dailyPayTransferCount', 'dailyPayDefaultFee',
+                           'updatedByName', 'lastActionSummary',
                            'seeded', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(profileId);
+        allow delete: if canAccessLedger(userId) && isValidId(profileId);
       }
 
       // Pay Streams
       match /pay_streams/{streamId} {
-        allow get: if isOwner(userId) && isValidId(streamId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessLedger(userId) && isValidId(streamId);
+        allow list: if canAccessLedger(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessLedger(userId) &&
                          isValidId(streamId) &&
                          isValidPayStream(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessLedger(userId) &&
                          isValidId(streamId) &&
                          isValidPayStream(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'personName', 'payAmount', 'frequency', 'sortOrder', 'updatedAt'
+                           'personName', 'payAmount', 'frequency', 'updatedByName', 'sortOrder', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(streamId);
+        allow delete: if canAccessLedger(userId) && isValidId(streamId);
       }
 
       // Itemized Monthly Extra Income
       match /extra_incomes/{itemId} {
-        allow get: if isOwner(userId) && isValidId(itemId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessLedger(userId) && isValidId(itemId);
+        allow list: if canAccessLedger(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessLedger(userId) &&
                          isValidId(itemId) &&
                          isValidExtraIncome(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessLedger(userId) &&
                          isValidId(itemId) &&
                          isValidExtraIncome(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'title', 'amount', 'sourceNote', 'sortOrder', 'updatedAt'
+                           'title', 'amount', 'sourceNote', 'updatedByName', 'sortOrder', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(itemId);
+        allow delete: if canAccessLedger(userId) && isValidId(itemId);
       }
 
       // Monthly Bills & Linked Debt
       match /bills/{billId} {
-        allow get: if isOwner(userId) && isValidId(billId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessLedger(userId) && isValidId(billId);
+        allow list: if canAccessLedger(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessLedger(userId) &&
                          isValidId(billId) &&
                          isValidMonthlyBill(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessLedger(userId) &&
                          isValidId(billId) &&
                          isValidMonthlyBill(incoming(), userId) &&
                          incoming().userId == existing().userId &&
@@ -302,34 +472,34 @@ service cloud.firestore {
                          (
                            // Action: Toggle paid status (with optional auto-debt balance adjustment)
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'paid', 'debtBalance', 'debtType', 'lastAutoUpdatedCycle', 'updatedAt'
+                             'paid', 'debtBalance', 'debtType', 'lastAutoUpdatedCycle', 'updatedByName', 'updatedAt'
                            ]) ||
                            // Action: Quick debt check-in, APR/auto-update settings, or payment log
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'amount', 'debtBalance', 'debtType', 'apr',
-                             'autoUpdateDebt', 'lastAutoUpdatedCycle', 'updatedAt'
+                             'autoUpdateDebt', 'lastAutoUpdatedCycle', 'updatedByName', 'updatedAt'
                            ]) ||
                            // Action: Full bill edit
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'name', 'amount', 'dueDay', 'paid',
                              'debtBalance', 'debtType', 'apr', 'autoUpdateDebt',
-                             'lastAutoUpdatedCycle', 'sortOrder', 'updatedAt'
+                             'lastAutoUpdatedCycle', 'updatedByName', 'sortOrder', 'updatedAt'
                            ])
                          );
 
-        allow delete: if isOwner(userId) && isValidId(billId);
+        allow delete: if canAccessLedger(userId) && isValidId(billId);
       }
 
       // Savings Goals & Sinking Funds
       match /savings_goals/{goalId} {
-        allow get: if isOwner(userId) && isValidId(goalId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessLedger(userId) && isValidId(goalId);
+        allow list: if canAccessLedger(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessLedger(userId) &&
                          isValidId(goalId) &&
                          isValidSavingsGoal(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessLedger(userId) &&
                          isValidId(goalId) &&
                          isValidSavingsGoal(incoming(), userId) &&
                          incoming().userId == existing().userId &&
@@ -337,59 +507,60 @@ service cloud.firestore {
                          (
                            // Action: Quick deposit / withdraw balance update
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'currentAmount', 'updatedAt'
+                             'currentAmount', 'updatedByName', 'updatedAt'
                            ]) ||
                            // Action: Full goal edit
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'name', 'category', 'note', 'currentAmount',
-                             'targetAmount', 'monthlyContribution', 'sortOrder', 'updatedAt'
+                             'targetAmount', 'monthlyContribution', 'updatedByName', 'sortOrder', 'updatedAt'
                            ])
                          );
 
-        allow delete: if isOwner(userId) && isValidId(goalId);
+        allow delete: if canAccessLedger(userId) && isValidId(goalId);
       }
 
       // Monthly Snapshots Archive Log
       match /monthly_snapshots/{snapshotId} {
-        allow get: if isOwner(userId) && isValidId(snapshotId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessLedger(userId) && isValidId(snapshotId);
+        allow list: if canAccessLedger(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessLedger(userId) &&
                          isValidId(snapshotId) &&
                          isValidMonthlySnapshot(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessLedger(userId) &&
                          isValidId(snapshotId) &&
                          isValidMonthlySnapshot(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'monthLabel', 'note', 'updatedAt'
+                           'monthLabel', 'note', 'updatedByName', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(snapshotId);
+        allow delete: if canAccessLedger(userId) && isValidId(snapshotId);
       }
 
       // Daily Spending Log (Impulse vs Necessity)
       match /daily_spends/{spendId} {
-        allow get: if isOwner(userId) && isValidId(spendId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessLedger(userId) && isValidId(spendId);
+        allow list: if canAccessLedger(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessLedger(userId) &&
                          isValidId(spendId) &&
                          isValidDailySpend(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessLedger(userId) &&
                          isValidId(spendId) &&
                          isValidDailySpend(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
+                         (!('loggedByUid' in existing()) || incoming().loggedByUid == existing().loggedByUid) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'amount', 'itemName', 'importance', 'spendDate',
-                           'deductFromDailySafe', 'updatedAt'
+                           'deductFromDailySafe', 'loggedByUid', 'loggedByName', 'updatedByName', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(spendId);
+        allow delete: if canAccessLedger(userId) && isValidId(spendId);
       }
     }
   }
