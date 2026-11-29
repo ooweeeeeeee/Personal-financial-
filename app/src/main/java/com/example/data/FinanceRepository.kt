@@ -57,6 +57,9 @@ class FinanceRepository(
     private fun monthlySnapshotsCol(uid: String) =
         db.collection("users").document(uid).collection("monthly_snapshots")
 
+    private fun dailySpendsCol(uid: String) =
+        db.collection("users").document(uid).collection("daily_spends")
+
     // --- Real-time Observers ---
 
     fun observeProfile(userId: String): Flow<FinanceProfile?> = flow {
@@ -172,6 +175,26 @@ class FinanceRepository(
                 .map { snap ->
                     snap.toObjects(
                         MonthlySnapshot::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeDailySpends(userId: String): Flow<List<DailySpend>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/daily_spends"
+        emitAll(
+            dailySpendsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        DailySpend::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
@@ -1183,6 +1206,13 @@ class FinanceRepository(
                         batch.delete(extraIncomesCol(uid).document(extra.id))
                     }
             }
+            if (options.clearDailySpends) {
+                summary.dailySpends
+                    .filter { it.id.isNotBlank() }
+                    .forEach { spend ->
+                        batch.delete(dailySpendsCol(uid).document(spend.id))
+                    }
+            }
             if (profileUpdates.isNotEmpty()) {
                 profileUpdates["updatedAt"] = FieldValue.serverTimestamp()
                 batch.update(profileDoc(uid), profileUpdates)
@@ -1213,6 +1243,90 @@ class FinanceRepository(
         }
     }
 
+    // --- Daily Spending Log (Impulse vs Necessity) Mutations ---
+
+    suspend fun saveDailySpend(
+        userId: String,
+        existingSpendId: String?,
+        amount: Double,
+        itemName: String,
+        importance: SpendImportance,
+        spendDate: String,
+        deductFromDailySafe: Boolean
+    ): Result<Unit> {
+        val trimmedItem = itemName.trim()
+        val cleanDate = spendDate.trim().ifBlank { currentDateKey() }
+        var path = "users/$userId/daily_spends/${existingSpendId ?: "new"}"
+        return try {
+            val uid = requireUserId(userId)
+            require(amount > 0.0 && amount <= 100_000_000.0) { "Spending amount must be greater than $0" }
+            require(trimmedItem.length in 1..80) { "Item description must be between 1 and 80 characters" }
+            require(DATE_KEY_REGEX.matches(cleanDate)) { "Spend date must use YYYY-MM-DD format" }
+
+            val roundedAmount = roundCurrency(amount)
+            require(roundedAmount > 0.0) { "Spending amount must be at least $0.01" }
+
+            if (existingSpendId.isNullOrBlank()) {
+                val docRef = dailySpendsCol(uid).document()
+                path = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "amount" to roundedAmount,
+                        "itemName" to trimmedItem,
+                        "importance" to importance.name,
+                        "spendDate" to cleanDate,
+                        "deductFromDailySafe" to deductFromDailySafe,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val docRef = dailySpendsCol(uid).document(existingSpendId)
+                path = docRef.path
+                docRef.update(
+                    mapOf(
+                        "amount" to roundedAmount,
+                        "itemName" to trimmedItem,
+                        "importance" to importance.name,
+                        "spendDate" to cleanDate,
+                        "deductFromDailySafe" to deductFromDailySafe,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingSpendId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
+                path
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDailySpend(userId: String, spendId: String): Result<Unit> {
+        val path = "users/$userId/daily_spends/$spendId"
+        return try {
+            val uid = requireUserId(userId)
+            require(spendId.isNotBlank()) { "Spend ID must not be blank" }
+            dailySpendsCol(uid).document(spendId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun formatUsdCompact(amount: Double): String =
         String.format(java.util.Locale.US, "$%,.2f", amount)
+
+    private companion object {
+        val DATE_KEY_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+    }
 }

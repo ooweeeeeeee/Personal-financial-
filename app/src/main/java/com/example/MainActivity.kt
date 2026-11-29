@@ -79,11 +79,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.BiometricLockPreferences
+import com.example.data.DailySpend
 import com.example.data.ExtraIncomeItem
 import com.example.data.FinanceRepository
 import com.example.data.MonthlyBill
 import com.example.data.PayStream
 import com.example.data.SavingsGoal
+import com.example.data.currentDateKey
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.BiometricAvailability
 import com.example.ui.auth.BiometricLockScreen
@@ -101,6 +103,7 @@ import com.example.ui.screens.AddDebtAccountSheet
 import com.example.ui.screens.AdjustSavingsAmountSheet
 import com.example.ui.screens.BillsScreen
 import com.example.ui.screens.ConfirmActionDialog
+import com.example.ui.screens.DailySpendHistorySheet
 import com.example.ui.screens.DebtScreen
 import com.example.ui.screens.EditBillSheet
 import com.example.ui.screens.EditCurrentCalcSheet
@@ -108,6 +111,7 @@ import com.example.ui.screens.EditExtraIncomeSheet
 import com.example.ui.screens.EditPayStreamSheet
 import com.example.ui.screens.EditSavingsGoalSheet
 import com.example.ui.screens.IncomePlanScreen
+import com.example.ui.screens.LogDailySpendSheet
 import com.example.ui.screens.LogDebtPaymentDialog
 import com.example.ui.screens.MonthlyHistorySheet
 import com.example.ui.screens.OverviewScreen
@@ -116,6 +120,7 @@ import com.example.ui.screens.QuickDebtAccountSheet
 import com.example.ui.screens.SavingsQuickTemplate
 import com.example.ui.screens.SavingsScreen
 import com.example.ui.screens.WipeNewMonthSheet
+import java.util.Calendar
 import com.example.ui.theme.AuraLedgerTheme
 import com.example.ui.theme.DeficitCoral
 import com.example.ui.theme.DeficitCoralContainer
@@ -372,6 +377,9 @@ private fun AuthenticatedLedgerShell(
     var adjustingSavingsGoal by remember { mutableStateOf<SavingsGoal?>(null) }
     var showWipeNewMonthSheet by remember { mutableStateOf(false) }
     var showMonthlyHistorySheet by remember { mutableStateOf(false) }
+    var showLogDailySpend by remember { mutableStateOf(false) }
+    var editingDailySpend by remember { mutableStateOf<DailySpend?>(null) }
+    var showDailySpendHistory by remember { mutableStateOf(false) }
     var showResetBaselineDialog by remember { mutableStateOf(false) }
 
     GeminiAuraBackground(
@@ -520,7 +528,16 @@ private fun AuthenticatedLedgerShell(
                                             onNavigateToDebt = { selectedTab = LedgerTab.DEBT },
                                             onNavigateToIncome = { selectedTab = LedgerTab.INCOME },
                                             onOpenWipeNewMonth = { showWipeNewMonthSheet = true },
-                                            onOpenMonthlyHistory = { showMonthlyHistorySheet = true }
+                                            onOpenMonthlyHistory = { showMonthlyHistorySheet = true },
+                                            onLogDailySpend = {
+                                                editingDailySpend = null
+                                                showLogDailySpend = true
+                                            },
+                                            onEditDailySpend = { spend ->
+                                                editingDailySpend = spend
+                                                showLogDailySpend = true
+                                            },
+                                            onOpenDailySpendHistory = { showDailySpendHistory = true }
                                         )
 
                                         LedgerTab.BILLS -> BillsScreen(
@@ -931,6 +948,65 @@ private fun AuthenticatedLedgerShell(
                                             },
                                             onDeleteSnapshot = { snap ->
                                                 viewModel.deleteMonthlySnapshot(snap.id)
+                                            }
+                                        )
+                                    }
+
+                                    if (showLogDailySpend || editingDailySpend != null) {
+                                        val targetSpend = editingDailySpend
+                                        val todayKey = remember { currentDateKey() }
+                                        val daysRemaining = remember {
+                                            val cal = Calendar.getInstance()
+                                            val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+                                            val today = cal.get(Calendar.DAY_OF_MONTH)
+                                            (maxDay - today + 1).coerceAtLeast(1)
+                                        }
+                                        val dailySafeBudget = if (summary.currentCalcLeft >= 0.0) {
+                                            summary.currentCalcLeft / daysRemaining
+                                        } else 0.0
+                                        LogDailySpendSheet(
+                                            existingSpend = targetSpend,
+                                            dailySafeBudgetPerDay = dailySafeBudget,
+                                            todayAlreadyDeducted = summary.deductedSpentOnDate(todayKey),
+                                            onDismiss = {
+                                                showLogDailySpend = false
+                                                editingDailySpend = null
+                                            },
+                                            onSave = { amount, itemName, importance, spendDate, deductFromDailySafe ->
+                                                showLogDailySpend = false
+                                                editingDailySpend = null
+                                                viewModel.saveDailySpend(
+                                                    existingSpend = targetSpend,
+                                                    amount = amount,
+                                                    itemName = itemName,
+                                                    importance = importance,
+                                                    spendDate = spendDate,
+                                                    deductFromDailySafe = deductFromDailySafe
+                                                )
+                                            },
+                                            onDelete = if (targetSpend != null) {
+                                                { id ->
+                                                    showLogDailySpend = false
+                                                    editingDailySpend = null
+                                                    viewModel.deleteDailySpend(id)
+                                                }
+                                            } else null
+                                        )
+                                    }
+
+                                    if (showDailySpendHistory) {
+                                        DailySpendHistorySheet(
+                                            spends = summary.dailySpends,
+                                            onDismiss = { showDailySpendHistory = false },
+                                            onAddSpend = {
+                                                showDailySpendHistory = false
+                                                editingDailySpend = null
+                                                showLogDailySpend = true
+                                            },
+                                            onEditSpend = { spend ->
+                                                showDailySpendHistory = false
+                                                editingDailySpend = spend
+                                                showLogDailySpend = true
                                             }
                                         )
                                     }

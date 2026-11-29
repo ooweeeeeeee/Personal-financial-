@@ -425,6 +425,58 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DailySpend": {
+      "title": "DailySpend",
+      "description": "Individual daily spending log entry recording amount, item description, importance (NECESSITY or IMPULSE), date, and whether it deducts from Daily Safe Spend.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Dollar amount spent in USD (strictly positive)."
+        },
+        "itemName": {
+          "type": "string",
+          "description": "What the spending was for (1-80 chars)."
+        },
+        "importance": {
+          "type": "string",
+          "enum": ["NECESSITY", "IMPULSE"],
+          "description": "Importance classification: NECESSITY or IMPULSE."
+        },
+        "spendDate": {
+          "type": "string",
+          "description": "Local calendar date key in YYYY-MM-DD format."
+        },
+        "deductFromDailySafe": {
+          "type": "boolean",
+          "description": "Whether this purchase is deducted from that day's Daily Safe Spend budget."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "amount",
+        "itemName",
+        "importance",
+        "spendDate",
+        "deductFromDailySafe",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -451,6 +503,10 @@
     "/users/{userId}/monthly_snapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/MonthlySnapshot" },
       "description": "Stores archived monthly financial snapshots logged before wiping for a new month."
+    },
+    "/users/{userId}/daily_spends/{spendId}": {
+      "schema": { "$ref": "#/entities/DailySpend" },
+      "description": "Stores daily spending entries with amount, description, importance (Necessity or Impulse), and Daily Safe Spend deduction flag."
     }
   }
 }

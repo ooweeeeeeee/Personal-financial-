@@ -443,6 +443,19 @@ function validMonthlySnapshot(uid, ts = new Date(Date.now() - 5000)) {
   };
 }
 
+function validDailySpend(uid, ts = new Date(Date.now() - 5000)) {
+  return {
+    userId: uid,
+    amount: 14.75,
+    itemName: "Iced Coffee & Pastry",
+    importance: "IMPULSE",
+    spendDate: "2026-11-28",
+    deductFromDailySafe: true,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+}
+
 // --- 5. Extra Income Items CRUD & Validation ---
 
 test("Owner can create, list, update, delete extra_incomes; rejects invalid fields", async () => {
@@ -591,7 +604,80 @@ test("Owner can create, list, edit note, and delete monthly_snapshots; rejects i
   await assertSucceeds(snapCol.doc("snap_2026_11").delete());
 });
 
-// --- 8. Multi-User Cross-Tenant Isolation (All Collections) ---
+// --- 8. Daily Spends CRUD & Validation ---
+
+test("Owner can create, list, update, and delete daily_spends; rejects invalid importance, date, or amount", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const spendCol = aliceDb.collection("users").doc(ALICE_UID).collection("daily_spends");
+  const created = new Date(Date.now() - 10000);
+
+  await assertSucceeds(spendCol.get());
+  await assertSucceeds(spendCol.doc("spend_1").set(validDailySpend(ALICE_UID, created)));
+  await assertSucceeds(spendCol.orderBy("createdAt", "desc").get());
+
+  // Valid edit switching from IMPULSE to NECESSITY and toggling deductFromDailySafe
+  await assertSucceeds(
+    spendCol.doc("spend_1").update({
+      amount: 42.5,
+      itemName: "Weekly Groceries",
+      importance: "NECESSITY",
+      spendDate: "2026-11-28",
+      deductFromDailySafe: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject zero or negative amount
+  await assertFails(
+    spendCol.doc("zero_amt").set({
+      ...validDailySpend(ALICE_UID, created),
+      amount: 0.0,
+    })
+  );
+  await assertFails(
+    spendCol.doc("neg_amt").set({
+      ...validDailySpend(ALICE_UID, created),
+      amount: -5.0,
+    })
+  );
+
+  // Reject invalid importance enum
+  await assertFails(
+    spendCol.doc("bad_imp").set({
+      ...validDailySpend(ALICE_UID, created),
+      importance: "LUXURY",
+    })
+  );
+
+  // Reject invalid date format
+  await assertFails(
+    spendCol.doc("bad_date").set({
+      ...validDailySpend(ALICE_UID, created),
+      spendDate: "11/28/2026",
+    })
+  );
+
+  // Reject empty itemName
+  await assertFails(
+    spendCol.doc("empty_item").set({
+      ...validDailySpend(ALICE_UID, created),
+      itemName: "",
+    })
+  );
+
+  // Reject shadow field on update
+  await assertFails(
+    spendCol.doc("spend_1").update({
+      amount: 10.0,
+      extraShadow: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(spendCol.doc("spend_1").delete());
+});
+
+// --- 9. Multi-User Cross-Tenant Isolation (All Collections) ---
 
 test("Authenticated user cannot read, list, update, or delete another user's financial data", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -603,12 +689,14 @@ test("Authenticated user cannot read, list, update, or delete another user's fin
     await db.collection("users").doc(BOB_UID).collection("bills").doc("b1").set(validBill(BOB_UID, ts));
     await db.collection("users").doc(BOB_UID).collection("savings_goals").doc("g1").set(validSavingsGoal(BOB_UID, ts));
     await db.collection("users").doc(BOB_UID).collection("monthly_snapshots").doc("m1").set(validMonthlySnapshot(BOB_UID, ts));
+    await db.collection("users").doc(BOB_UID).collection("daily_spends").doc("d1").set(validDailySpend(BOB_UID, ts));
   });
 
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauthDb.collection("users").doc(BOB_UID).collection("extra_incomes").get());
   await assertFails(unauthDb.collection("users").doc(BOB_UID).collection("savings_goals").get());
   await assertFails(unauthDb.collection("users").doc(BOB_UID).collection("monthly_snapshots").get());
+  await assertFails(unauthDb.collection("users").doc(BOB_UID).collection("daily_spends").get());
 
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("finance_profile").doc("main").get());
@@ -626,6 +714,8 @@ test("Authenticated user cannot read, list, update, or delete another user's fin
   await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("savings_goals").doc("g1").delete());
   await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("monthly_snapshots").get());
   await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("monthly_snapshots").doc("m1").delete());
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("daily_spends").get());
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("daily_spends").doc("d1").delete());
 
   // Alice cannot spoof userId inside her own subcollections
   await assertFails(
@@ -639,6 +729,9 @@ test("Authenticated user cannot read, list, update, or delete another user's fin
   );
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("monthly_snapshots").doc("spoof").set(validMonthlySnapshot(BOB_UID))
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("daily_spends").doc("spoof").set(validDailySpend(BOB_UID))
   );
 });
 

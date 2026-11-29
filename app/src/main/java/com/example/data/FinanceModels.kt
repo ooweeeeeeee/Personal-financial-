@@ -55,6 +55,16 @@ enum class SavingsCategory(val label: String) {
     }
 }
 
+enum class SpendImportance(val label: String) {
+    NECESSITY("Necessity"),
+    IMPULSE("Impulse");
+
+    companion object {
+        fun fromRaw(raw: String): SpendImportance =
+            entries.firstOrNull { it.name == raw } ?: NECESSITY
+    }
+}
+
 data class WipeMonthOptions(
     val monthLabel: String,
     val note: String = "",
@@ -63,7 +73,8 @@ data class WipeMonthOptions(
     val clearDailyPay: Boolean = true,
     val resetExpectedAndExtra: Boolean = true,
     val resetBankBalance: Boolean = false,
-    val clearExtraIncomes: Boolean = false
+    val clearExtraIncomes: Boolean = false,
+    val clearDailySpends: Boolean = true
 )
 
 
@@ -192,6 +203,9 @@ private fun formatPayoffDate(monthsFromNow: Int): String {
 
 fun currentBillingCycleKey(): String =
     SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+
+fun currentDateKey(): String =
+    SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
 enum class ReminderUrgency {
     URGENT,
@@ -371,13 +385,31 @@ data class MonthlySnapshot(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class DailySpend(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val amount: Double = 0.0,
+    val itemName: String = "",
+    val importance: String = SpendImportance.NECESSITY.name,
+    val spendDate: String = currentDateKey(),
+    val deductFromDailySafe: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val resolvedImportance: SpendImportance
+        get() = SpendImportance.fromRaw(importance)
+}
+
 data class FinanceSummary(
     val profile: FinanceProfile,
     val payStreams: List<PayStream>,
     val bills: List<MonthlyBill>,
     val extraIncomes: List<ExtraIncomeItem> = emptyList(),
     val savingsGoals: List<SavingsGoal> = emptyList(),
-    val monthlySnapshots: List<MonthlySnapshot> = emptyList()
+    val monthlySnapshots: List<MonthlySnapshot> = emptyList(),
+    val dailySpends: List<DailySpend> = emptyList()
 ) {
     val combinedMonthlyIncome: Double = payStreams.sumOf { it.monthlyTotal }
     val hasItemizedExtraIncome: Boolean = extraIncomes.isNotEmpty()
@@ -441,6 +473,32 @@ data class FinanceSummary(
         profile.bankBalance + netExpectedInflow + profile.calcExtra - billsToGoTotal
 
     val unpaidBills: List<MonthlyBill> = bills.filter { !it.paid }
+
+    // Daily spending aggregates (Necessity vs Impulse + Daily Safe Spend deductions)
+    val totalDailySpendsAll: Double = dailySpends.sumOf { it.amount }
+    val totalNecessitySpendAll: Double =
+        dailySpends.filter { it.resolvedImportance == SpendImportance.NECESSITY }.sumOf { it.amount }
+    val totalImpulseSpendAll: Double =
+        dailySpends.filter { it.resolvedImportance == SpendImportance.IMPULSE }.sumOf { it.amount }
+
+    fun spendsForDate(dateKey: String): List<DailySpend> =
+        dailySpends.filter { it.spendDate == dateKey }
+
+    fun totalSpentOnDate(dateKey: String): Double =
+        spendsForDate(dateKey).sumOf { it.amount }
+
+    fun deductedSpentOnDate(dateKey: String): Double =
+        spendsForDate(dateKey).filter { it.deductFromDailySafe }.sumOf { it.amount }
+
+    fun necessitySpentOnDate(dateKey: String): Double =
+        spendsForDate(dateKey)
+            .filter { it.resolvedImportance == SpendImportance.NECESSITY }
+            .sumOf { it.amount }
+
+    fun impulseSpentOnDate(dateKey: String): Double =
+        spendsForDate(dateKey)
+            .filter { it.resolvedImportance == SpendImportance.IMPULSE }
+            .sumOf { it.amount }
 
     /**
      * Generates focused, actionable reminders for the Home Hub based on today's date,

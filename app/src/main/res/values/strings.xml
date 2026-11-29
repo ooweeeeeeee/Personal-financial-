@@ -106,6 +106,16 @@
     <string name="history_log_empty_title">No monthly snapshots yet</string>
     <string name="history_log_empty_subtitle">Use New Month Wipe when a new month starts to save a snapshot of your cash flow, bills, debt, and savings here.</string>
 
+    <!-- Daily Spending Tracker -->
+    <string name="daily_spend_title">Daily Spending</string>
+    <string name="daily_spend_log_cta">Log Spend</string>
+    <string name="daily_spend_view_all">View Full Spend Log</string>
+    <string name="daily_spend_empty_title">No spending logged today</string>
+    <string name="daily_spend_empty_subtitle">Your full daily safe spend is untouched. Log purchases as Necessity or Impulse to track your day.</string>
+    <string name="daily_spend_deduct_label">Deduct from today\'s Daily Safe Spend</string>
+    <string name="daily_spend_deduct_desc">Subtracts this purchase from your remaining safe allowance for today.</string>
+    <string name="daily_spend_history_title">Daily Spending Log</string>
+
     <!-- Income & Plan -->
     <string name="income_title">Income &amp; Plan</string>
     <string name="income_streams_title">Pay Schedules</string>

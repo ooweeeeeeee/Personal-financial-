@@ -3,16 +3,19 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.DailySpend
 import com.example.data.DebtType
 import com.example.data.ExtraIncomeItem
 import com.example.data.FinanceProfile
 import com.example.data.FinanceRepository
 import com.example.data.FinanceSummary
 import com.example.data.MonthlyBill
+import com.example.data.MonthlySnapshot
 import com.example.data.PayFrequency
 import com.example.data.PayStream
 import com.example.data.SavingsCategory
 import com.example.data.SavingsGoal
+import com.example.data.SpendImportance
 import com.example.data.WipeMonthOptions
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -72,18 +75,26 @@ class FinanceViewModel(
         Triple(profile, payStreams, bills)
     }
 
+    private data class ExtendedLedgerStreams(
+        val extraIncomes: List<ExtraIncomeItem>,
+        val savingsGoals: List<SavingsGoal>,
+        val monthlySnapshots: List<MonthlySnapshot>,
+        val dailySpends: List<DailySpend>
+    )
+
     private val extendedStreamsFlow = combine(
         repository.observeExtraIncomes(currentUserId),
         repository.observeSavingsGoals(currentUserId),
-        repository.observeMonthlySnapshots(currentUserId)
-    ) { extraIncomes, savingsGoals, monthlySnapshots ->
-        Triple(extraIncomes, savingsGoals, monthlySnapshots)
+        repository.observeMonthlySnapshots(currentUserId),
+        repository.observeDailySpends(currentUserId)
+    ) { extraIncomes, savingsGoals, monthlySnapshots, dailySpends ->
+        ExtendedLedgerStreams(extraIncomes, savingsGoals, monthlySnapshots, dailySpends)
     }
 
     val uiState: StateFlow<FinanceUiState> = combine(
         coreStreamsFlow,
         extendedStreamsFlow
-    ) { (profile, payStreams, bills), (extraIncomes, savingsGoals, monthlySnapshots) ->
+    ) { (profile, payStreams, bills), extended ->
         if (profile == null) {
             FinanceUiState.Loading
         } else {
@@ -92,9 +103,10 @@ class FinanceViewModel(
                     profile = profile,
                     payStreams = payStreams,
                     bills = bills,
-                    extraIncomes = extraIncomes,
-                    savingsGoals = savingsGoals,
-                    monthlySnapshots = monthlySnapshots
+                    extraIncomes = extended.extraIncomes,
+                    savingsGoals = extended.savingsGoals,
+                    monthlySnapshots = extended.monthlySnapshots,
+                    dailySpends = extended.dailySpends
                 )
             )
         }
@@ -416,6 +428,45 @@ class FinanceViewModel(
     fun deleteMonthlySnapshot(snapshotId: String) {
         runMutation("Snapshot removed from log") {
             repository.deleteMonthlySnapshot(currentUserId, snapshotId)
+        }
+    }
+
+    // --- Daily Spending Log (Impulse vs Necessity) Actions ---
+
+    fun saveDailySpend(
+        existingSpend: DailySpend?,
+        amount: Double,
+        itemName: String,
+        importance: SpendImportance,
+        spendDate: String,
+        deductFromDailySafe: Boolean
+    ) {
+        val formatted = String.format(java.util.Locale.US, "$%,.2f", amount)
+        val msg = if (existingSpend == null) {
+            if (deductFromDailySafe) {
+                "Logged $formatted (${importance.label}) • Deducted from today's safe spend"
+            } else {
+                "Logged $formatted (${importance.label})"
+            }
+        } else {
+            "Daily spend updated"
+        }
+        runMutation(msg) {
+            repository.saveDailySpend(
+                userId = currentUserId,
+                existingSpendId = existingSpend?.id,
+                amount = amount,
+                itemName = itemName,
+                importance = importance,
+                spendDate = spendDate,
+                deductFromDailySafe = deductFromDailySafe
+            )
+        }
+    }
+
+    fun deleteDailySpend(spendId: String) {
+        runMutation("Daily spend removed") {
+            repository.deleteDailySpend(currentUserId, spendId)
         }
     }
 

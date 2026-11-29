@@ -125,6 +125,7 @@ fun WipeNewMonthSheet(
     var resetExpectedAndExtra by remember { mutableStateOf(true) }
     var resetBankBalance by remember { mutableStateOf(false) }
     var clearExtraIncomes by remember { mutableStateOf(false) }
+    var clearDailySpends by remember { mutableStateOf(true) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val isPositiveLeft = summary.currentCalcLeft >= 0.0
@@ -306,6 +307,13 @@ fun WipeNewMonthSheet(
                     subtitle = "Use if your extra income items were one-time for this month",
                     testTag = "check_wipe_extra_list"
                 )
+                WipeCheckRow(
+                    checked = clearDailySpends,
+                    onCheckedChange = { haptics.tick(); clearDailySpends = it },
+                    title = "Clear Daily Spending log (${summary.dailySpends.size})",
+                    subtitle = "Starts next month's impulse & necessity spending log fresh",
+                    testTag = "check_wipe_daily_spends"
+                )
             }
 
             if (errorText != null) {
@@ -336,7 +344,8 @@ fun WipeNewMonthSheet(
                             errorText = "Please enter a month label for the snapshot."
                         } else if (
                             !saveSnapshot && !resetBillsUnpaid && !clearDailyPay &&
-                            !resetExpectedAndExtra && !resetBankBalance && !clearExtraIncomes
+                            !resetExpectedAndExtra && !resetBankBalance &&
+                            !clearExtraIncomes && !clearDailySpends
                         ) {
                             haptics.tick()
                             errorText = "Select at least one option to archive or wipe."
@@ -351,7 +360,8 @@ fun WipeNewMonthSheet(
                                     clearDailyPay = clearDailyPay,
                                     resetExpectedAndExtra = resetExpectedAndExtra,
                                     resetBankBalance = resetBankBalance,
-                                    clearExtraIncomes = clearExtraIncomes
+                                    clearExtraIncomes = clearExtraIncomes,
+                                    clearDailySpends = clearDailySpends
                                 )
                             )
                         }

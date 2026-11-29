@@ -74,13 +74,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.DailySpend
 import com.example.data.DebtType
 import com.example.data.FinanceSummary
 import com.example.data.HubReminder
 import com.example.data.MonthlyBill
 import com.example.data.ReminderUrgency
+import com.example.data.currentDateKey
 import com.example.ui.components.AuraCard
 import com.example.ui.components.DailyPayPaneCard
+import com.example.ui.components.DailySpendingHubCard
 import com.example.ui.components.FrostedInsetTile
 import com.example.ui.components.MonthlyOverviewCard
 import com.example.ui.components.SectionHeader
@@ -141,6 +144,9 @@ fun OverviewScreen(
     onNavigateToIncome: () -> Unit,
     onOpenWipeNewMonth: () -> Unit,
     onOpenMonthlyHistory: () -> Unit,
+    onLogDailySpend: () -> Unit,
+    onEditDailySpend: (DailySpend) -> Unit,
+    onOpenDailySpendHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberHapticPerformer()
@@ -149,6 +155,16 @@ fun OverviewScreen(
     val reactiveSecondary = if (isPositiveCashFlow) AuroraTeal else AuroraRose
 
     val todayDay = remember { Calendar.getInstance().get(Calendar.DAY_OF_MONTH) }
+    val todayDateKey = remember { currentDateKey() }
+    val daysRemainingInMonth = remember {
+        val cal = Calendar.getInstance()
+        val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val today = cal.get(Calendar.DAY_OF_MONTH)
+        (maxDay - today + 1).coerceAtLeast(1)
+    }
+    val dailySafeBudgetPerDay = if (summary.currentCalcLeft >= 0.0) {
+        summary.currentCalcLeft / daysRemainingInMonth
+    } else 0.0
     val monthHeaderLabel = remember {
         SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date())
     }
@@ -300,6 +316,9 @@ fun OverviewScreen(
         item(key = "hub_left_hero") {
             LeftForMonthHeroCard(
                 summary = summary,
+                todayDateKey = todayDateKey,
+                daysRemainingInMonth = daysRemainingInMonth,
+                dailySafeBudgetPerDay = dailySafeBudgetPerDay,
                 onQuickUpdateBank = {
                     haptics.click()
                     onQuickUpdateBank()
@@ -311,7 +330,23 @@ fun OverviewScreen(
                 onOpenBills = {
                     haptics.click()
                     onNavigateToBills()
+                },
+                onLogDailySpend = {
+                    haptics.click()
+                    onLogDailySpend()
                 }
+            )
+        }
+
+        // 2a. Daily Spending Tracker (Necessity vs. Impulse • Deducts from Daily Safe Spend)
+        item(key = "hub_daily_spending") {
+            DailySpendingHubCard(
+                summary = summary,
+                todayDateKey = todayDateKey,
+                dailySafeBudgetPerDay = dailySafeBudgetPerDay,
+                onLogSpend = onLogDailySpend,
+                onEditSpend = onEditDailySpend,
+                onOpenFullLog = onOpenDailySpendHistory
             )
         }
 
@@ -388,9 +423,13 @@ fun OverviewScreen(
 @Composable
 private fun LeftForMonthHeroCard(
     summary: FinanceSummary,
+    todayDateKey: String,
+    daysRemainingInMonth: Int,
+    dailySafeBudgetPerDay: Double,
     onQuickUpdateBank: () -> Unit,
     onEditCurrentCalc: () -> Unit,
-    onOpenBills: () -> Unit
+    onOpenBills: () -> Unit,
+    onLogDailySpend: () -> Unit
 ) {
     val haptics = rememberHapticPerformer()
     var detailsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -407,13 +446,12 @@ private fun LeftForMonthHeroCard(
 
     // Intuitive real-time financial metrics derived from the current month's balances
     val totalCashPool = summary.profile.bankBalance + summary.netExpectedInflow + summary.profile.calcExtra
-    val daysRemainingInMonth = remember {
-        val cal = Calendar.getInstance()
-        val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-        val today = cal.get(Calendar.DAY_OF_MONTH)
-        (maxDay - today + 1).coerceAtLeast(1)
+    val todayDeductedSpend = remember(summary.dailySpends, todayDateKey) {
+        summary.deductedSpentOnDate(todayDateKey)
     }
-    val dailySafeAllowance = if (isPositiveLeft) summary.currentCalcLeft / daysRemainingInMonth else 0.0
+    val dailySafeRemainingToday = dailySafeBudgetPerDay - todayDeductedSpend
+    val isOverTodaySafe = isPositiveLeft && dailySafeRemainingToday < -0.004
+    val dailySafeTileColor = if (!isPositiveLeft || isOverTodaySafe) DeficitCoral else SurplusEmerald
     val paidPercent = if (summary.totalMonthlyBills > 0.0) {
         ((summary.billsPaidTotal / summary.totalMonthlyBills) * 100.0).roundToInt().coerceIn(0, 100)
     } else 100
@@ -504,9 +542,12 @@ private fun LeftForMonthHeroCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 FrostedInsetTile(
-                    tint = if (isPositiveLeft) SurplusEmerald else DeficitCoral,
+                    tint = dailySafeTileColor,
                     cornerRadius = 15.dp,
-                    modifier = Modifier.weight(1f)
+                    onClick = onLogDailySpend,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("hub_daily_safe_tile")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
@@ -516,30 +557,38 @@ private fun LeftForMonthHeroCard(
                         Icon(
                             imageVector = Icons.Rounded.CalendarToday,
                             contentDescription = null,
-                            tint = leftColor,
+                            tint = dailySafeTileColor,
                             modifier = Modifier.size(16.dp)
                         )
                         Column {
                             Text(
-                                text = if (isPositiveLeft) "Daily Safe Spend" else "Monthly Gap",
+                                text = when {
+                                    !isPositiveLeft -> "Monthly Gap"
+                                    todayDeductedSpend > 0.004 -> "Safe Left Today"
+                                    else -> "Daily Safe Spend"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = InkSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (isPositiveLeft) {
-                                    "${formatCurrency(dailySafeAllowance)}/day"
-                                } else {
-                                    formatCurrency(summary.currentCalcLeft)
+                                text = when {
+                                    !isPositiveLeft -> formatCurrency(summary.currentCalcLeft)
+                                    todayDeductedSpend > 0.004 -> formatCurrency(dailySafeRemainingToday)
+                                    else -> "${formatCurrency(dailySafeBudgetPerDay)}/day"
                                 },
                                 style = MoneyBodyStyle,
-                                color = leftColor,
+                                color = dailySafeTileColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "$daysRemainingInMonth ${if (daysRemainingInMonth == 1) "day" else "days"} left in month",
+                                text = when {
+                                    !isPositiveLeft -> "$daysRemainingInMonth ${if (daysRemainingInMonth == 1) "day" else "days"} left in month"
+                                    todayDeductedSpend > 0.004 -> "After −${formatCurrency(todayDeductedSpend)} today"
+                                    else -> "$daysRemainingInMonth days • Tap to log"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = InkTertiary,
                                 maxLines = 1,
